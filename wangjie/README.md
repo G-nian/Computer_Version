@@ -56,7 +56,9 @@ node vision/tools/build_worker.mjs
 | 入口 | 签名 | 谁用 |
 | --- | --- | --- |
 | `vision/runtime/index.js` `startVision` | `(videoElement, onObservation, options?)` → `Promise<stop>` | 陈跃权（挂载/卸载） |
-| `vision/runtime/emit.js` `toVisionFrame` + `createSeqCounter` | `(observation, {sessionId, seq})` → 合规 `vision.event` | 陈跃权（传输层） |
+| `vision/runtime/attach.js` `attachVision` | `({video, send, sessionId, now})` → `{start, dispose, restore, seq}` | **陈跃权（一行接入，已封装 seq / 断线 / transport 门槛）** |
+| `vision/runtime/emit.js` `toVisionFrame` + `createSeqCounter` | `(observation, {sessionId, seq})` → 合规 `vision.event` | 陈跃权（传输层，底层工具） |
+| `vision/tools/model_result_adapter.py` | `check-manifest` / `emit` / `batch` | **郭子毅的 `predict.py` → `model_result`** |
 | `vision/tools/serve.py` | 本地静态服务：`application/wasm` + `no-store` + 多线程 | 组内联调 |
 | `vision/tools/build_worker.mjs` | 由 `signals/pipeline/body` 生成 `worker.classic.js` | 自己维护 |
 
@@ -73,7 +75,9 @@ node vision/tools/build_worker.mjs
 | 阈值标定 | 完成 | 修掉静默误触发：起判 0.09/0.055 + 连续两帧消抖；静默残余 0.02–0.05 不再出事件 |
 | 契约对接 | 完成 | 自产 4 帧过 `tools/replay_contract.py`；交接单里的样例也机器校验过 |
 | 本地资产（断网可跑） | 完成 | 模型 3.59 MB（SHA-256 `64184e22…c9ff`）、wasm 28.6 MB、UMD bundle 156 KB |
-| 单元测试 | 完成 | 22 项（12 信号 / 6 事件 / 4 流水线）全绿 |
+| 单元测试 | 完成 | 26 项（12 信号 / 6 事件 / 4 流水线 / 4 接入）+ 6 项 python（适配器），全绿 |
+| 接上家（郭子毅 `predict.py`） | 完成 | `model_result_adapter.py`：权重包核对（M6）+ 结果转 `model_result`；`unknown` 不发事件；已用上游 fixture 端到端跑通 |
+| 给下家（陈跃权页面） | 完成 | `attach.js` 一行接入；已内置 `transport.py` 的 `quality=good && confidence≥0.5 && seq 严格递增` 门槛 |
 | 24 段对照的指标与格式 | 完成 | `evaluation/metrics.py` 可出四类指标；样例日志跑通 |
 | 文档 | 完成 | `wangjie/docs/` 三份 |
 
@@ -81,8 +85,10 @@ node vision/tools/build_worker.mjs
 
 - **24 段标注对照**（W5/W7）：素材、标注流程、指标脚本都就绪，缺陈尧武集成层的
   `t_decision_ms` 打点，否则“抢话率/该接未接率”算不出来。
-- **真实权重接入**（W6/W8）：`model_result` 目前只有 `fixture-v1` 替身，等郭子毅的
-  `predict.py`、标签表与新版权重；届时复跑两套权重、核对类别顺序与设备耗时。
+- **真实权重接入**（W6/W8）：接口已接通并验证——`vision/training/manifest.json` 目前是
+  `fixture-only`（`predict.py` 恒返回 `unknown`，按模块 §5 不发 `model_result`）；等真实 `resnet18`
+  权重到位后，`model_result_adapter.py check-manifest` 会逐项核对（预处理/阈值/标签顺序/SHA-256），
+  再跑 `emit`/`batch` 即可，不需要改代码。
 - **候选权重验收与部署**（W8）：同上，依赖郭子毅交付物。
 - **自查遗漏六项**（2026-11-28 对照 docs 逐条比对后补记，详见进度报告 §6.1）：
   - M1 固定时间轴替身：分工表要求“给陈尧武固定时间轴，可先替代摄像头”，尚未实现；
@@ -90,7 +96,7 @@ node vision/tools/build_worker.mjs
   - M3 回视/视线代理：基线 §1.2、§6.1 要求虹膜方向代理，目前只有头部几何，虹膜索引未使用；
   - M4 调试依据输出：基线 §6.1 要求调试面板显示命中依据，当前 reasons 只在内部；
   - M5 0.5–1 秒滑动窗口：现在用 EMA 近似，未按文档口径成文；
-  - M6 权重包验收脚本：周日核对 manifest 六项目前靠人工；
+  - ~~M6 权重包验收脚本~~：**已完成**（`vision/tools/model_result_adapter.py check-manifest`，6 项 python 测试覆盖）；
   - M7 24 段采集方案：片段分组、台词、标注与打点流程未成文。
 - **演示第 5 步**（W10）：回放有无视觉结果 + 扩类类别表与混淆矩阵，需要 W5/W8 的先决数据。
 - **浏览器口径**：基线写的是 Chrome 158.0.8127.36，本机没装 Chrome，实测用 **Edge 158.0.4370.45**

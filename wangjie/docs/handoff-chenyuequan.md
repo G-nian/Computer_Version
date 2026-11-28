@@ -59,11 +59,7 @@ startVision(videoElement, onObservation, options?) -> Promise<stop>
 ## 3. 挂载（最小可用片段）
 
 ```js
-import { startVision } from "/vision/runtime/index.js";
-import { createSeqCounter, toVisionFrame } from "/vision/runtime/emit.js";
-
-const seq = createSeqCounter(0);
-let stopVision = null;
+import { attachVision } from "/vision/runtime/attach.js";
 
 // ① 页面自己开摄像头
 const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 } } });
@@ -71,20 +67,42 @@ const video = document.querySelector("#cam");
 video.srcObject = stream;
 await video.play();
 
-// ② 挂观察器，观察值补头后直接发送
-stopVision = await startVision(
+// ② 一行接入：内部会补 v/type/session_id、维护连续 seq、按会话时钟给 t_ms
+const vision = attachVision({
   video,
-  (observation) => send(toVisionFrame(observation, { sessionId, seq: seq.next() })),
-  { useWorker: true, delegate: "GPU", fps: 12, now: () => sessionNow() }
-);
+  send,                                  // 你的传输层发送函数，返回 false 表示已断线
+  sessionId,
+  now: () => sessionNow(),               // 与 input.audio 同源的会话时钟（基线 §5.1）
+  options: { useWorker: true, delegate: "GPU", fps: 12 },
+});
+await vision.start();
 
 // ③ 页面 dispose 时（顺序别反）
-stopVision?.();                              // 只停观察
+vision.dispose();                            // 只停观察
 player?.dispose?.();                         // 王皓的播放器
 stream.getTracks().forEach((t) => t.stop()); // 轨道由页面释放
 ```
 
-⚠️ 不要在 `startVision` 之前把 `video` 从 DOM 移除；Worker 模式不依赖 `<video>` 上屏，但仍需它持续解码。
+`attachVision` 还提供：`vision.restore(seq)`（重连延续序号）、`vision.seq`、`vision.delivered`、
+`vision.lastError`，以及 `countsAsUsable(observation)`——你的调试面板可以直接用它显示“这条算不算数”。
+
+⚠️ 不要在 `attachVision` 之前把 `video` 从 DOM 移除；Worker 模式不依赖 `<video>` 上屏，但仍需它持续解码。
+
+## 3.1 transport 的隐形门槛（比契约更严，务必对齐）
+
+`app/transport.py` 里判定“视觉可用”的原文：
+
+```python
+usable = (frame["quality"] == "good" and frame["confidence"] >= 0.5
+          and frame["event"] in {"mouth_motion", "head_turn"})
+logical.vision_at = monotonic() if usable else 0.0
+```
+
+- 只有 `quality=good` **且** `confidence ≥ 0.5` 才算数，命中后 1.5 s 内角色表情被置为 `attentive`；
+- `seq` 必须**严格递增**（`frame["seq"] > logical.vision_seq`），所以重连不能归零；
+- 因此我这边的阈值定成：`mouth_motion` 的 confidence 就是嘴部活动量（说话时 0.55–0.74），
+  `head_turn` 刚好过阈时约 0.5；弱活动（<0.5）会被服务端忽略——这是**设计意图**，不驱动表情；
+- `model_result` 目前 transport 不消费，用于离线对照与课程汇报。
 
 ## 4. 责任边界
 

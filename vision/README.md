@@ -18,6 +18,7 @@ vision/
 │   ├── signals.js    关键点/blendshape → 信号与事件（纯函数，可单测）
 │   ├── pipeline.js   主线程与 Worker 共用的流水线
 │   ├── emit.js       观察值 → vision.event 协议帧（补 seq / 校验枚举）
+│   ├── attach.js     给页面的一行接入：startVision → 补头 → send（含 transport 门槛）
 │   ├── worker.classic.js  生成物：classic worker（node tools/build_worker.mjs）
 │   ├── demo.html     观察器页面：摄像头 + 有效/低质/不可用三类样例
 │   └── replay.html   同一 mp4 回放，做有/无视觉对照
@@ -25,15 +26,18 @@ vision/
 │   ├── signals.test.mjs   12 项
 │   ├── emit.test.mjs      6 项
 │   ├── pipeline.test.mjs  4 项
+│   ├── attach.test.mjs    4 项（含 transport 门槛）
+│   ├── test_model_result_adapter.py  6 项（python）
 │   ├── make_fixture.mjs   生成可被 tools/replay_contract.py 校验的样例
-│   └── fixtures/          生成物
+│   └── fixtures/          生成物与测试用 manifest
 ├── evaluation/
 │   ├── metrics.py         抢话率 / 该接未接率 / 等待时长 / 额外澄清数
 │   ├── annotations.schema.json
 │   └── samples/demo.jsonl
 ├── tools/
 │   ├── serve.py           本地服务（application/wasm + no-store + 多线程）
-│   └── build_worker.mjs   生成 worker.classic.js
+│   ├── build_worker.mjs   生成 worker.classic.js
+│   └── model_result_adapter.py  接郭子毅的 predict.py：权重包核对 + 结果转 model_result
 └── README.md              本文件
 ```
 
@@ -44,9 +48,24 @@ vision/
 | 环节 | 归属 | 说明 |
 | --- | --- | --- |
 | 摄像头轨道 | 陈跃权（页面） | 页面 `getUserMedia` 后把 `<video>` 传进来；`stop()` 不碰轨道 |
+| 页面接入 | **王杰提供 `attach.js`** | `attachVision({video, send, sessionId, now})` 一行搞定补头、序号、断线停观察 |
 | 视觉观察 | **王杰** | `startVision` 只读视频元素，输出观察值 |
-| 协议头 / seq | 陈跃权（传输层） | 用 `emit.js` 的 `toVisionFrame` + `createSeqCounter` 补齐 |
+| 协议头 / seq | 陈跃权（传输层） | 用 `emit.js` 的 `toVisionFrame` + `createSeqCounter` 补齐（`attach.js` 已封装） |
 | 话轮决策 | 施孔烨 / 陈尧武 | 视觉只是证据之一，不直接决定接话 |
+| 扩类推理 | 郭子毅训练、**王杰接入** | `predict.py` → `model_result_adapter.py` → `vision.event` |
+
+### 下游的隐形门槛（`app/transport.py`）
+
+服务端比契约更严，页面对齐时注意（`attach.js` 已内置判断）：
+
+```python
+usable = (frame["quality"] == "good" and frame["confidence"] >= 0.5
+          and frame["event"] in {"mouth_motion", "head_turn"})
+```
+
+- 只有 `quality=good` 且 `confidence≥0.5` 才被算作“视觉可用”，之后 1.5 s 内表情置为 `attentive`；
+- `seq` 必须**严格递增**（`frame["seq"] > logical.vision_seq`），重连要延续；
+- `model_result` 目前不被 transport 消费，只用于离线对照与汇报。
 
 观察值就是 `docs/weekend-modules.md` §5 的形态，不带 `v`/`type`/`session_id`：
 
@@ -92,11 +111,18 @@ cd vision/runtime
 cd vision
 node tests/signals.test.mjs
 node tests/emit.test.mjs
+node tests/pipeline.test.mjs
+node tests/attach.test.mjs
 
 # 生成的帧能不能过团队契约（关键：这是和契约的唯一硬连接）
 node tests/make_fixture.mjs
 cd ..
 .\.venv\python.exe tools/replay_contract.py --file vision/tests/fixtures/vision-events.json
+
+# 接上家：权重包核对 + 推理结果转 model_result（python）
+.\.venv\python.exe -m pytest vision/tests/test_model_result_adapter.py -q
+.\.venv\python.exe vision/tools/model_result_adapter.py check-manifest --manifest vision/training/manifest.json
+.\.venv\python.exe vision/tools/model_result_adapter.py emit --manifest vision/training/manifest.json --input some-face.jpg
 
 # 对照实验指标
 .\.venv\python.exe vision/evaluation/metrics.py --log vision/evaluation/samples/demo.jsonl --compare vision_off vision_on

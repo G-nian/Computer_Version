@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "kind": "resnet18",
+  "model_version": "candidate-v2",
+  "label_version": "fer8-v1",
+  "preprocessing": {
+    "input_type": "image",
+    "crop": "wrong_on_purpose",
+    "resize": [128, 128]
+  },
+  "threshold": 1.5,
+  "labels_file": "labels.json",
+  "label_order": ["anger", "disgust"],
+  "weights": {
+    "file": "weights.pt",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  }
+}

@@ -14,6 +14,7 @@ wangjie/
     research.md        前期调研：契约硬规则、MediaPipe API 事实、事件映射、24 段实验设计、风险
     environment.md     本机环境记录：3.11.11 基线、实测帧率与冷启动、参数冻结值、踩过的坑
     handoff-chenyuequan.md  交接单：startVision 挂载、四类样例帧、五个坑、验收 5 条
+    collection-plan.md      24 段对照采集方案：分组、台词脚本、标注与打点、指标与交付物
 ```
 
 代码侧（`vision/`）：
@@ -79,6 +80,7 @@ node vision/tools/build_worker.mjs
 | 单元测试 | 完成 | 43 项（15 信号 / 6 事件 / 6 流水线 / 4 接入 / 6 时间轴 / 6 校准）+ 6 项 python（适配器），全绿 |
 | 接上家（郭子毅 `predict.py`） | 完成 | `model_result_adapter.py`：权重包核对（M6）+ 结果转 `model_result`；`unknown` 不发事件；已用上游 fixture 端到端跑通 |
 | 给下家（陈跃权页面） | 完成 | `attach.js` 一行接入；已内置 `transport.py` 的 `quality=good && confidence≥0.5 && seq 严格递增` 门槛 |
+| M7 24 段采集方案 | 完成 | wangjie/docs/collection-plan.md：4 组×6 段、台词脚本、标注流程、打点分工 |
 | M2 加载期校准 | 完成 | `calibrate.js` + `onCalibration`；6 项单测 |
 | M3 回视/视线代理 | 完成 | `eyeGaze()` + `lookingAtCamera`；含单测 |
 | M5 滑窗口径 | 完成 | `windowMs=600`，`window.mean/activeRatio` 进调试快照 |
@@ -103,7 +105,7 @@ node vision/tools/build_worker.mjs
   - ~~M4 调试依据输出~~：**已完成**（`onDebug` / `vision.lastDebug` 暴露 reasons 等判据）；
   - ~~M5 0.5–1 秒滑动窗口~~：**已完成口径**（`windowMs` 默认 600 ms，调试快照给窗口均值与活跃占比）；
   - ~~M6 权重包验收脚本~~：**已完成**（`check-manifest`，6 项 python 测试覆盖）；
-  - M7 24 段采集方案：片段分组、台词、标注与打点流程未成文。
+  - ~~M7 24 段采集方案~~：**已完成**（collection-plan.md，含 A/B/C/D 分组、24 条台词、标注与打点分工）。
 - **演示第 5 步**（W10）：回放有无视觉结果 + 扩类类别表与混淆矩阵，需要 W5/W8 的先决数据。
 - **浏览器口径**：基线写的是 Chrome 158.0.8127.36，本机没装 Chrome，实测用 **Edge 158.0.4370.45**
   （同 Chromium 158）；需团队确认验收记录写 Edge 还是补装 Chrome。

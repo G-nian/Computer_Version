@@ -1,0 +1,73 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { createPipeline } from "../runtime/pipeline.js";
+
+function centeredFace(overrides = {}) {
+  const points = Array.from({ length: 478 }, () => ({ x: 0.5, y: 0.5 }));
+  points[1] = { x: 0.5, y: 0.55 };
+  points[10] = { x: 0.5, y: 0.3 };
+  points[152] = { x: 0.5, y: 0.78 };
+  points[33] = { x: 0.38, y: 0.45 };
+  points[133] = { x: 0.46, y: 0.45 };
+  points[362] = { x: 0.54, y: 0.45 };
+  points[263] = { x: 0.62, y: 0.45 };
+  return Object.assign(points, overrides);
+}
+
+const blend = (pairs) => [{ categories: pairs.map(([categoryName, score]) => ({ categoryName, score })) }];
+
+test("pipeline 把观察值同时返回并转给 onObservation", () => {
+  const seen = [];
+  const pipeline = createPipeline({ onObservation: (observation) => seen.push(observation) });
+
+  const base = { landmarks: centeredFace(), blendshapes: blend([["jawOpen", 0.7]]), brightness: 130 };
+  let returned = null;
+  for (let t = 0; t <= 200; t += 40) {
+    const observation = pipeline.feed({ ...base, t_ms: t });
+    if (observation) returned = observation;
+  }
+
+  assert.ok(returned, "应至少产出一条观察值");
+  assert.equal(seen.length >= 1, true);
+  assert.deepEqual(seen.at(-1), returned, "回调与返回值必须一致");
+  assert.equal(returned.event, "mouth_motion");
+});
+
+test("pipeline 无人脸时按宽限期产出一条 unavailable", () => {
+  const seen = [];
+  const pipeline = createPipeline({ thresholds: { faceGraceMs: 300 }, onObservation: (o) => seen.push(o) });
+  for (let t = 0; t <= 900; t += 100) {
+    pipeline.feed({ t_ms: t, landmarks: null, blendshapes: null, brightness: null });
+  }
+  assert.equal(seen.length, 1);
+  assert.deepEqual(seen[0], { t_ms: 300, event: "unavailable", quality: "unavailable", confidence: 0 });
+});
+
+test("pipeline.reset 之后重新计时", () => {
+  const seen = [];
+  const pipeline = createPipeline({ thresholds: { faceGraceMs: 300 }, onObservation: (o) => seen.push(o) });
+  for (let t = 0; t <= 500; t += 100) {
+    pipeline.feed({ t_ms: t, landmarks: null, blendshapes: null, brightness: null });
+  }
+  assert.equal(seen.length, 1);
+
+  pipeline.reset();
+  for (let t = 600; t <= 1000; t += 100) {
+    pipeline.feed({ t_ms: t, landmarks: null, blendshapes: null, brightness: null });
+  }
+  assert.equal(seen.length, 2, "reset 后应能再次报 unavailable");
+});
+
+test("pipeline.pushModelResult 透传并遵守契约", () => {
+  const seen = [];
+  const pipeline = createPipeline({ onObservation: (o) => seen.push(o) });
+  const observation = pipeline.pushModelResult({
+    t_ms: 120,
+    labels: [{ label_id: "smile", score: 0.77 }],
+    model_version: "face8-v1@sha256:abc",
+  });
+  assert.equal(observation.event, "model_result");
+  assert.equal(seen.length, 1);
+  assert.throws(() => pipeline.pushModelResult({ t_ms: 1, labels: [], model_version: "x" }));
+});

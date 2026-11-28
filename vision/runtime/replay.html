@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>片段回放对照 · 同一素材跑 vision_on / vision_off</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { font: 14px/1.5 system-ui, "Segoe UI", "Microsoft YaHei", sans-serif; margin: 24px; }
+      h1 { font-size: 18px; margin: 0 0 4px; }
+      .sub { color: #888; margin: 0 0 16px; }
+      video { width: 480px; height: 360px; background: #111; border-radius: 8px; display: block; }
+      .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
+      button { padding: 6px 12px; border-radius: 6px; border: 1px solid #bbb; background: #f7f7f7; cursor: pointer; }
+      button:disabled { opacity: .5; cursor: default; }
+      select, input[type="text"] { padding: 5px 8px; border-radius: 6px; border: 1px solid #bbb; }
+      #stats, #summary { font-variant-numeric: tabular-nums; color: #555; }
+      table { border-collapse: collapse; width: 100%; max-width: 760px; }
+      th, td { text-align: left; padding: 3px 8px; border-bottom: 1px solid #ddd; font-variant-numeric: tabular-nums; }
+      th { font-weight: 600; color: #555; }
+      .good { color: #18794e; } .low { color: #b45309; } .unavailable { color: #b91c1c; }
+      code { background: rgba(127,127,127,.15); padding: 1px 4px; border-radius: 4px; }
+      .note { color: #888; font-size: 12px; max-width: 720px; }
+    </style>
+  </head>
+  <body>
+    <h1>片段回放对照</h1>
+    <p class="sub">
+      24 段对照必须“同一素材、两种条件”，所以输入用录好的片段，而不是现场重演两次。
+      载入同一个 mp4，分别在 <code>vision_on</code> 与 <code>vision_off</code> 下各跑一遍，导出两份时间轴。
+    </p>
+
+    <div class="row">
+      <input type="file" id="file" accept="video/*" />
+      <input type="text" id="clip" placeholder="片段编号，如 clip-01-hesitate" size="26" />
+    </div>
+
+    <video id="video" playsinline muted controls></video>
+
+    <div class="row">
+      <label>条件
+        <select id="variant">
+          <option value="vision_on" selected>vision_on（开视觉）</option>
+          <option value="vision_off">vision_off（关视觉）</option>
+          <option value="vision_low">vision_low（低质量回退）</option>
+        </select>
+      </label>
+      <label>推理位置
+        <select id="mode">
+          <option value="worker" selected>Worker</option>
+          <option value="main">主线程</option>
+        </select>
+      </label>
+      <label>设备
+        <select id="delegate">
+          <option value="GPU" selected>GPU</option>
+          <option value="CPU">CPU</option>
+        </select>
+      </label>
+      <button id="run">开始观察（从头播放）</button>
+      <button id="stop" disabled>停止</button>
+      <button id="export" disabled>导出时间轴 JSON</button>
+    </div>
+
+    <div class="row"><span id="stats">—</span></div>
+    <div class="row"><span id="summary">—</span></div>
+
+    <p class="note">
+      <strong>vision_off 怎么跑：</strong>仍然播放同一段视频，但把观察器关掉——此时所有帧都应是
+      <code>unavailable</code>（模拟“没有视觉证据”），这样两种条件的输入画面与时间轴完全一致，
+      差异只来自视觉是否参与决策。<br />
+      <strong>注意：</strong>本页只记录<strong>视觉侧</strong>的事件与质量；<code>t_decision_ms</code> /
+      <code>t_first_audio_ms</code> 由陈尧武的集成层打点，两边用浏览器会话单调时钟对齐后填进
+      <code>evaluation/annotations.schema.json</code>。
+    </p>
+
+    <table>
+      <thead>
+        <tr><th>seq</th><th>t_ms</th><th>event</th><th>quality</th><th>confidence</th><th>model_version</th></tr>
+      </thead>
+      <tbody id="log"></tbody>
+    </table>
+
+    <script type="module">
+      import { startVision } from "./index.js";
+      import { createSeqCounter, toVisionFrame } from "./emit.js";
+
+      const video = document.getElementById("video");
+      const fileEl = document.getElementById("file");
+      const clipEl = document.getElementById("clip");
+      const variantEl = document.getElementById("variant");
+      const modeEl = document.getElementById("mode");
+      const delegateEl = document.getElementById("delegate");
+      const runBtn = document.getElementById("run");
+      const stopBtn = document.getElementById("stop");
+      const exportBtn = document.getElementById("export");
+      const statsEl = document.getElementById("stats");
+      const summaryEl = document.getElementById("summary");
+      const logEl = document.getElementById("log");
+
+      let stopVision = null;
+      let records = [];
+      let seq = createSeqCounter(0);
+      let started = null;
+
+      fileEl.addEventListener("change", () => {
+        const file = fileEl.files?.[0];
+        if (!file) return;
+        if (!clipEl.value) clipEl.value = file.name.replace(/\.[^.]+$/, "");
+        video.src = URL.createObjectURL(file);
+        exportBtn.disabled = true;
+      });
+
+      function push(observation) {
+        const frame = toVisionFrame(observation, { sessionId: "S-replay", seq: seq.next() });
+        records.push(frame);
+        const row = document.createElement("tr");
+        row.innerHTML =
+          `<td>${frame.seq}</td><td>${frame.t_ms}</td><td>${frame.event}</td>` +
+          `<td class="${frame.quality}">${frame.quality}</td>` +
+          `<td>${frame.confidence.toFixed(2)}</td><td>${frame.model_version ?? ""}</td>`;
+        logEl.prepend(row);
+        return frame;
+      }
+
+      function refreshSummary() {
+        const total = records.length;
+        const byQuality = records.reduce((acc, r) => ({ ...acc, [r.quality]: (acc[r.quality] ?? 0) + 1 }), {});
+        summaryEl.textContent =
+          `已记录 ${total} 条 · ` +
+          Object.entries(byQuality).map(([k, v]) => `${k}:${v}`).join(" · ") +
+          ` · 时长 ${started ? ((performance.now() - started) / 1000).toFixed(1) : 0}s`;
+      }
+
+      runBtn.addEventListener("click", async () => {
+        if (!video.src) {
+          alert("先选一个片段文件");
+          return;
+        }
+        runBtn.disabled = true;
+        modeEl.disabled = delegateEl.disabled = variantEl.disabled = true;
+        records = [];
+        logEl.innerHTML = "";
+        seq = createSeqCounter(0);
+        started = performance.now();
+
+        const variant = variantEl.value;
+        const useWorker = modeEl.value === "worker";
+
+        try {
+          video.currentTime = 0;
+          await video.play();
+
+          if (variant === "vision_off") {
+            // 关掉视觉：喂一条 unavailable，其余帧按“无视觉证据”处理
+            push({ t_ms: 0, event: "unavailable", quality: "unavailable", confidence: 0 });
+            statsEl.textContent = "vision_off：不加载模型，视觉侧只有 unavailable";
+          } else {
+            const options = {
+              useWorker,
+              delegate: delegateEl.value,
+              thresholds: variant === "vision_low" ? { minBrightness: 255 } : undefined,
+              onStats: (stats) => {
+                statsEl.textContent = `实测 ${stats.fps} FPS（累计 ${stats.processed} 帧 / 错误 ${stats.errors}）`;
+                refreshSummary();
+              },
+              onError: (message) => {
+                statsEl.textContent = "运行时错误：" + message;
+              },
+            };
+            try {
+              stopVision = await startVision(video, push, {
+                ...options,
+                modelUrl: "models/face_landmarker.task",
+                wasmRoot: "models/wasm",
+              });
+            } catch (localError) {
+              statsEl.textContent = "本地模型加载失败，改用 CDN 重试…";
+              stopVision = await startVision(video, push, options);
+            }
+          }
+          stopBtn.disabled = false;
+          exportBtn.disabled = false;
+        } catch (error) {
+          statsEl.textContent = "启动失败：" + error.message;
+          runBtn.disabled = false;
+        }
+      });
+
+      stopBtn.addEventListener("click", () => {
+        stopVision?.();
+        stopVision = null;
+        video.pause();
+        stopBtn.disabled = true;
+        runBtn.disabled = false;
+        modeEl.disabled = delegateEl.disabled = variantEl.disabled = false;
+        refreshSummary();
+      });
+
+      exportBtn.addEventListener("click", () => {
+        const payload = {
+          clip: clipEl.value || "unnamed",
+          variant: variantEl.value,
+          delegate: delegateEl.value,
+          useWorker: modeEl.value === "worker",
+          recorded_at: new Date().toISOString(),
+          model_version_seen: [...new Set(records.map((r) => r.model_version).filter(Boolean))],
+          events: records,
+        };
+        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `${payload.clip}-${payload.variant}-${payload.delegate}.json`;
+        a.click();
+        URL.revokeObjectURL(a.href);
+      });
+    </script>
+  </body>
+</html>

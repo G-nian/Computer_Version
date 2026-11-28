@@ -1,0 +1,336 @@
+/**
+ * 浏览器侧入口（docs/weekend-modules.md §5）：
+ *
+ *   startVision(videoElement, onObservation) -> Promise<stop>
+ *
+ * 约定：
+ *   - 摄像头轨道由页面持有并已获准，这里只读 videoElement，不开摄像头、不释放轨道。
+ *   - onObservation 收到 {t_ms, event, quality, confidence}；协议头与 seq 由传输层补。
+ *   - stop() 停止观察并释放视觉窗口（FaceLandmarker / Worker / 缓存画布），不触碰摄像头轨道。
+ *   - 视觉只保留最新有效窗口，不攒历史帧。
+ *
+ * 两种运行方式：
+ *   useWorker: true  —— 推理在 Web Worker 里（docs/demo-development-baseline.md §1.1 的要求）
+ *   useWorker: false —— 主线程推理，调试时看堆栈方便
+ * 两条路径共用 runtime/pipeline.js，事件完全相同。
+ */
+
+import { createPipeline } from "./pipeline.js";
+
+export const DEFAULT_OPTIONS = {
+  /** @mediapipe/tasks-vision 版本与 wasm 根路径 */
+  moduleUrl: "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/vision_bundle.mjs",
+  wasmRoot: "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm",
+  /** face_landmarker.task；也可传 Uint8Array 由页面内联加载 */
+  modelUrl:
+    "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+  modelBuffer: null,
+  /** "GPU" 在核显上不一定更快，展示机实测后再定 */
+  delegate: "GPU",
+  /** 目标帧率：baseline 要求 10–15 FPS */
+  fps: 12,
+  numFaces: 1,
+  /** 亮度采样用的极小画布尺寸 */
+  probeSize: 32,
+  /** 推理放 Worker（基线 §1.1 的要求）。
+   *  worker 是 classic 脚本（worker.classic.js，由 tools/build_worker.mjs 生成），
+   *  因为 MediaPipe 用 importScripts 载 wasm。起不来时会自动回退主线程。 */
+  useWorker: true,
+  /** Worker 里用 importScripts 载 UMD 版 tasks-vision；先本地，失败再 CDN */
+  umdUrlLocal: "models/vendor/vision_bundle.js",
+  umdUrlRemote: "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/vision_bundle.js",
+  /** 调试回调，收到每一帧的原始信号；只在主线程模式下可用 */
+  onFrame: null,
+  thresholds: undefined,
+  /** 会话时钟。页面应传入与会话同源的时钟，保证与 input.audio 的 t_ms 可比 */
+  now: () => performance.now(),
+  /** Worker 自身报错时的回调（例如模型加载失败） */
+  onError: null,
+  /** 加载阶段回调 (name, ms, totalMs)，用于定位"加载很久"到底卡在哪一步 */
+  onStage: null,
+  /** 每秒回调一次 {fps, processed, errors, elapsedMs}，用于记录实测帧率 */
+  onStats: null,
+  /** 统计上报间隔（毫秒） */
+  statsIntervalMs: 1000,
+};
+
+export async function startVision(videoElement, onObservation, options = {}) {
+  if (!videoElement) throw new Error("startVision: 需要已获准的 videoElement");
+  if (typeof onObservation !== "function") throw new Error("startVision: onObservation 必须是函数");
+
+  const config = { ...DEFAULT_OPTIONS, ...options };
+  const t0 = config.now();
+  const clock = () => config.now() - t0;
+
+  return config.useWorker
+    ? startWithWorker(videoElement, onObservation, config, clock)
+    : startOnMainThread(videoElement, onObservation, config, clock);
+}
+
+/**
+ * 实测帧率统计：processed 是"真正跑完推理的帧数"，不是 rAF 次数。
+ * 基线要求记录 10–15 FPS 的实测值，以及 GPU/CPU delegate 的对比。
+ */
+function createStats(config, clock) {
+  const state = { processed: 0, errors: 0, last: clock(), startedAt: clock() };
+  const timer = setInterval(() => {
+    if (!config.onStats) return;
+    const now = clock();
+    const elapsed = now - state.last;
+    config.onStats({
+      fps: elapsed > 0 ? Math.round((state.processed / elapsed) * 1000 * 10) / 10 : 0,
+      processed: state.processed,
+      errors: state.errors,
+      elapsedMs: now - state.startedAt,
+      delegate: config.delegate,
+      useWorker: config.useWorker,
+    });
+    state.processed = 0;
+    state.errors = 0;
+    state.last = now;
+  }, config.statsIntervalMs);
+  if (timer.unref) timer.unref();
+  return {
+    countFrame() {
+      state.processed += 1;
+    },
+    countError() {
+      state.errors += 1;
+    },
+    dispose() {
+      clearInterval(timer);
+    },
+  };
+}
+
+/* ------------------------------------------------------------------ 主线程模式 */
+
+async function startOnMainThread(videoElement, onObservation, config, clock) {
+  const pipeline = createPipeline({ thresholds: config.thresholds, onObservation });
+  const stats = createStats(config, clock);
+  const probe = document.createElement("canvas");
+  probe.width = config.probeSize;
+  probe.height = config.probeSize;
+  const probeCtx = probe.getContext("2d", { willReadFrequently: true });
+
+  let landmarker = null;
+  let stopped = false;
+  let rafId = 0;
+  let lastInferMs = -Infinity;
+  const frameInterval = 1000 / Math.max(1, config.fps);
+
+  function estimateBrightness() {
+    if (!probeCtx || !videoElement.videoWidth) return null;
+    try {
+      probeCtx.drawImage(videoElement, 0, 0, probe.width, probe.height);
+      const { data } = probeCtx.getImageData(0, 0, probe.width, probe.height);
+      let total = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        total += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+      }
+      return total / (data.length / 4);
+    } catch {
+      return null;
+    }
+  }
+
+  function tick() {
+    if (stopped) return;
+    rafId = requestAnimationFrame(tick);
+    const now = clock();
+    if (now - lastInferMs < frameInterval) return;
+    if (videoElement.readyState < 2 || !videoElement.videoWidth) return;
+    try {
+      const result = landmarker.detectForVideo(videoElement, now);
+      lastInferMs = now;
+      stats.countFrame();
+      const face = result?.faceLandmarks?.[0] ?? null;
+      const frame = {
+        t_ms: now,
+        landmarks: face,
+        blendshapes: result?.faceBlendshapes ?? null,
+        brightness: face ? estimateBrightness() : null,
+      };
+      if (config.onFrame) config.onFrame(frame, result);
+      pipeline.feed(frame);
+    } catch (error) {
+      // 单帧失败不终止循环：切后台/切设备时 MediaPipe 会短暂抛错
+      stats.countError();
+      if (config.onFrame) config.onFrame({ error }, null);
+    }
+  }
+
+  try {
+    const t0 = config.now();
+    const stage = (name, from) =>
+      config.onStage?.(name, Math.round(config.now() - from), Math.round(config.now() - t0));
+
+    let t = config.now();
+    const vision = await import(/* webpackIgnore: true */ config.moduleUrl);
+    stage("bundle(jsdelivr)", t);
+
+    t = config.now();
+    const fileset = await vision.FilesetResolver.forVisionTasks(config.wasmRoot);
+    stage("fileset", t);
+
+    t = config.now();
+    const common = {
+      runningMode: "VIDEO",
+      numFaces: config.numFaces,
+      outputFaceBlendshapes: true,
+      outputFacialTransformationMatrixes: true,
+      minFaceDetectionConfidence: 0.5,
+      minFacePresenceConfidence: 0.5,
+      minTrackingConfidence: 0.5,
+    };
+    landmarker = config.modelBuffer
+      ? await vision.FaceLandmarker.createFromOptions(fileset, {
+          ...common,
+          baseOptions: { modelAssetBuffer: config.modelBuffer, delegate: config.delegate },
+        })
+      : await vision.FaceLandmarker.createFromOptions(fileset, {
+          ...common,
+          baseOptions: { modelAssetPath: config.modelUrl, delegate: config.delegate },
+        });
+    stage("createFromOptions(wasm编译+模型)", t);
+  } catch (error) {
+    stopped = true;
+    onObservation({ t_ms: clock(), event: "unavailable", quality: "unavailable", confidence: 0 });
+    throw error;
+  }
+
+  rafId = requestAnimationFrame(tick);
+
+  return function stop() {
+    if (stopped) return;
+    stopped = true;
+    cancelAnimationFrame(rafId);
+    pipeline.reset();
+    stats.dispose();
+    try {
+      landmarker?.close?.();
+    } catch {
+      // 关闭失败不影响页面释放摄像头
+    }
+    landmarker = null;
+    probe.width = 0;
+    probe.height = 0;
+  };
+}
+
+/* ------------------------------------------------------------------ Worker 模式 */
+
+async function startWithWorker(videoElement, onObservation, config, clock) {
+  const worker = new Worker(new URL("./worker.classic.js", import.meta.url));
+  worker.addEventListener("error", (event) => {
+    config.onError?.(`Worker 脚本错误：${event.message || "无法加载 worker.js"}`);
+  });
+  const stats = createStats(config, clock);
+
+  let stopped = false;
+  let rafId = 0;
+  let lastInferMs = -Infinity;
+  let inFlight = false;
+  const frameInterval = 1000 / Math.max(1, config.fps);
+  const canUseVideoFrame = typeof globalThis.VideoFrame === "function";
+
+  const ready = new Promise((resolve, reject) => {
+    const onMessage = (event) => {
+      const message = event.data;
+      if (!message) return;
+      if (message.type === "ready") {
+        resolve();
+      } else if (message.type === "error") {
+        config.onError?.(message.message);
+        reject(new Error(message.message));
+      }
+    };
+    worker.addEventListener("message", onMessage);
+  });
+
+  worker.addEventListener("message", (event) => {
+    const message = event.data;
+    if (!message) return;
+    if (message.type === "observation") {
+      onObservation(message.observation);
+    } else if (message.type === "stage") {
+      config.onStage?.(message.name, message.ms, message.totalMs);
+    } else if (message.type === "tick") {
+      inFlight = false;
+      stats.countFrame();
+    } else if (message.type === "error") {
+      stats.countError();
+      config.onError?.(message.message);
+    }
+  });
+
+  worker.postMessage({
+    type: "init",
+    config: {
+      moduleUrl: config.moduleUrl,
+      umdUrlLocal: config.umdUrlLocal,
+      umdUrlRemote: config.umdUrlRemote,
+      wasmRoot: config.wasmRoot,
+      modelUrl: config.modelUrl,
+      delegate: config.delegate,
+      numFaces: config.numFaces,
+      probeSize: config.probeSize,
+      thresholds: config.thresholds,
+    },
+  });
+
+  try {
+    await ready;
+  } catch (error) {
+    // Worker 起不来（例如个别浏览器不支持 classic worker 里的动态 import）：
+    // 自动回退主线程，保证页面还能出视觉事件，而不是整页失败。
+    config.onError?.(`Worker 初始化失败，已回退主线程：${error.message}`);
+    try {
+      worker.postMessage({ type: "close" });
+    } catch {
+      // 忽略
+    }
+    worker.terminate();
+    stats.dispose();
+    return startOnMainThread(videoElement, onObservation, config, clock);
+  }
+
+  /** 取帧并转移所有权；同一时刻只允许一帧在途，防止 Worker 队列堆积。 */
+  async function pump() {
+    if (stopped) return;
+    rafId = requestAnimationFrame(pump);
+    if (inFlight) return;
+    const now = clock();
+    if (now - lastInferMs < frameInterval) return;
+    if (videoElement.readyState < 2 || !videoElement.videoWidth) return;
+    lastInferMs = now;
+    inFlight = true;
+    try {
+      if (canUseVideoFrame) {
+        const frame = new VideoFrame(videoElement, { timestamp: Math.round(now * 1000) });
+        worker.postMessage({ type: "frame", t_ms: now, bitmap: frame }, [frame]);
+      } else {
+        const bitmap = await createImageBitmap(videoElement);
+        worker.postMessage({ type: "frame", t_ms: now, bitmap }, [bitmap]);
+      }
+    } catch {
+      inFlight = false; // 取帧失败（切后台等），下一帧再试
+    }
+  }
+
+  rafId = requestAnimationFrame(pump);
+
+  return function stop() {
+    if (stopped) return;
+    stopped = true;
+    cancelAnimationFrame(rafId);
+    stats.dispose();
+    try {
+      worker.postMessage({ type: "close" });
+    } catch {
+      // Worker 可能已退出
+    }
+    // terminate 兜底：close 消息是异步的，页面卸载时不能等
+    setTimeout(() => worker.terminate(), 0);
+  };
+}

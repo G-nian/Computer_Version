@@ -1,0 +1,71 @@
+[
+  {
+    "id": "vision-runtime-fixture",
+    "title": "观察器产出的四类视觉事件（有效/低质/不可用/扩类）",
+    "frames": [
+      {
+        "from": "client",
+        "expect": "handle",
+        "message": {
+          "v": 1,
+          "type": "vision.event",
+          "session_id": "S-vision-fixture",
+          "seq": 0,
+          "t_ms": 340,
+          "event": "mouth_motion",
+          "confidence": 0.68,
+          "quality": "good"
+        }
+      },
+      {
+        "from": "client",
+        "expect": "handle",
+        "message": {
+          "v": 1,
+          "type": "vision.event",
+          "session_id": "S-vision-fixture",
+          "seq": 1,
+          "t_ms": 640,
+          "event": "mouth_motion",
+          "confidence": 0.68,
+          "quality": "low"
+        }
+      },
+      {
+        "from": "client",
+        "expect": "handle",
+        "message": {
+          "v": 1,
+          "type": "vision.event",
+          "session_id": "S-vision-fixture",
+          "seq": 2,
+          "t_ms": 1200,
+          "event": "unavailable",
+          "confidence": 0,
+          "quality": "unavailable"
+        }
+      },
+      {
+        "from": "client",
+        "expect": "handle",
+        "message": {
+          "v": 1,
+          "type": "vision.event",
+          "session_id": "S-vision-fixture",
+          "seq": 3,
+          "t_ms": 1600,
+          "event": "model_result",
+          "confidence": 0.83,
+          "quality": "good",
+          "labels": [
+            {
+              "label_id": "fixture_action",
+              "score": 0.83
+            }
+          ],
+          "model_version": "fixture-v1"
+        }
+      }
+    ]
+  }
+]

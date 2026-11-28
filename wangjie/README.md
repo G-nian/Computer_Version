@@ -1,0 +1,92 @@
+# 王杰 · 实时 CV 接入（观察器 / 事件 / 对照）
+
+这个目录是王杰这条线的工作总结与文档。**代码在仓库根的 `vision/`**，文档在这里：
+
+- `vision/runtime/`、`vision/tests/`、`vision/evaluation/` 是 `docs/weekend-modules.md` §5 与交接单里
+  已经写死的路径，陈跃权的页面按 `/vision/runtime/index.js` 接；
+- `vision/training/` 按分工归郭子毅（扩类训练），不归这条线；
+- 所以暂时不整体搬进 `wangjie/vision/`，等组里最后统一按人分目录时再迁（迁的时候要同步改文档与陈跃权的引用）。
+
+```
+wangjie/
+  README.md            本文件：职责、跑法、交付入口、进度与未完成
+  docs/
+    research.md        前期调研：契约硬规则、MediaPipe API 事实、事件映射、24 段实验设计、风险
+    environment.md     本机环境记录：3.11.11 基线、实测帧率与冷启动、参数冻结值、踩过的坑
+    handoff-chenyuequan.md  交接单：startVision 挂载、四类样例帧、五个坑、验收 5 条
+```
+
+代码侧（`vision/`）：
+
+```
+vision/
+  runtime/  index.js（startVision）、signals.js（信号/阈值）、pipeline.js（共用流水线）、
+            emit.js（补 seq 与协议头）、worker.classic.js（生成物）、demo.html、replay.html
+  tests/    signals/emit/pipeline 三组共 22 项 + make_fixture（产帧过契约）
+  evaluation/ metrics.py（抢话率/该接未接率/等待时长）+ 标注 schema + 样例日志
+  tools/    serve.py（本地服务）、build_worker.mjs（生成 classic worker）
+```
+
+## 怎么跑
+
+```powershell
+# 本地起页面（必须走 http；这个服务器会给 wasm 正确的 MIME 并禁缓存）
+.\.venv\python.exe vision/tools/serve.py --port 8421
+#   http://127.0.0.1:8421/vision/runtime/demo.html    摄像头 + 三类样例
+#   http://127.0.0.1:8421/vision/runtime/replay.html  同一 mp4 回放，做有无视觉对照
+
+# 纯逻辑测试（不需要摄像头和模型）
+node vision/tests/signals.test.mjs
+node vision/tests/emit.test.mjs
+node vision/tests/pipeline.test.mjs
+
+# 观察器产出的帧能不能过团队契约
+node vision/tests/make_fixture.mjs
+.\.venv\python.exe tools/replay_contract.py --file vision/tests/fixtures/vision-events.json
+
+# 对照实验指标
+.\.venv\python.exe vision/evaluation/metrics.py --log vision/evaluation/samples/demo.jsonl --compare vision_off vision_on
+
+# 改了 signals.js 或 pipeline.js 之后，必须重新生成 worker
+node vision/tools/build_worker.mjs
+```
+
+## 我交付的四个入口
+
+| 入口 | 签名 | 谁用 |
+| --- | --- | --- |
+| `vision/runtime/index.js` `startVision` | `(videoElement, onObservation, options?)` → `Promise<stop>` | 陈跃权（挂载/卸载） |
+| `vision/runtime/emit.js` `toVisionFrame` + `createSeqCounter` | `(observation, {sessionId, seq})` → 合规 `vision.event` | 陈跃权（传输层） |
+| `vision/tools/serve.py` | 本地静态服务：`application/wasm` + `no-store` + 多线程 | 组内联调 |
+| `vision/tools/build_worker.mjs` | 由 `signals/pipeline/body` 生成 `worker.classic.js` | 自己维护 |
+
+视觉在这套系统里是**证据方**：出嘴部/头部/画面质量判断，交给话轮决策；不写库、不替模型做事实判断
+（`docs/demo-development-baseline.md` §5.3、§6.1）。摄像头不可用时降级为 `unavailable`，语音与文字照常走。
+
+## 进度
+
+| 项 | 状态 | 证据 |
+| --- | --- | --- |
+| `startVision` 接口与 `stop()` 语义 | 完成 | 实机：关摄像头后无新帧、指示灯灭 |
+| Web Worker 推理（基线 §1.1） | 完成 | classic worker + `importScripts`；实测 11 FPS（Worker/GPU）、冷启动 200 ms（6.3 节） |
+| 四类事件语义 | 完成 | `mouth_motion`/`head_turn`/`unavailable`（仅 1 条）/`low` 遮光触发全部实机验过 |
+| 阈值标定 | 完成 | 修掉静默误触发：起判 0.09/0.055 + 连续两帧消抖；静默残余 0.02–0.05 不再出事件 |
+| 契约对接 | 完成 | 自产 4 帧过 `tools/replay_contract.py`；交接单里的样例也机器校验过 |
+| 本地资产（断网可跑） | 完成 | 模型 3.59 MB（SHA-256 `64184e22…c9ff`）、wasm 28.6 MB、UMD bundle 156 KB |
+| 单元测试 | 完成 | 22 项（12 信号 / 6 事件 / 4 流水线）全绿 |
+| 24 段对照的指标与格式 | 完成 | `evaluation/metrics.py` 可出四类指标；样例日志跑通 |
+| 文档 | 完成 | `wangjie/docs/` 三份 |
+
+## 还没做完
+
+- **24 段标注对照**（W5/W7）：素材、标注流程、指标脚本都就绪，缺陈尧武集成层的
+  `t_decision_ms` 打点，否则“抢话率/该接未接率”算不出来。
+- **真实权重接入**（W6/W8）：`model_result` 目前只有 `fixture-v1` 替身，等郭子毅的
+  `predict.py`、标签表与新版权重；届时复跑两套权重、核对类别顺序与设备耗时。
+- **候选权重验收与部署**（W8）：同上，依赖郭子毅交付物。
+- **演示第 5 步**（W10）：回放有无视觉结果 + 扩类类别表与混淆矩阵，需要 W5/W8 的先决数据。
+- **浏览器口径**：基线写的是 Chrome 158.0.8127.36，本机没装 Chrome，实测用 **Edge 158.0.4370.45**
+  （同 Chromium 158）；需团队确认验收记录写 Edge 还是补装 Chrome。
+- **冷启动逐阶段数字**：缓存后 200 ms，首次（编译 14 MB wasm）未逐阶段留数。
+- **`<video>` 黑屏这条坑**：已在本机绕过（改 canvas 出图）并写进交接单，但还没确认是这台机器独有
+  还是驱动通病——陈跃权的正式页面若用 `<video>` 显示，需要在演示机上复验。

@@ -1,0 +1,128 @@
+# vision/ · 实时 CV 接入
+
+王杰负责的模块（`docs/demo-development-baseline.md` §9 第 5 行）：
+
+> **5 王杰 · 实时 CV 与对照** ｜ 目录 `vision/runtime/`、`evaluation/`
+> 周六：接摄像头事件、置信度和画面质量，记录版本。
+> 周日：接郭子毅交付物，完成至少 24 段标注片段的有无视觉对照与故障回退。
+
+> 📌 进度、未完成任务与交付入口汇总在 [`wangjie/README.md`](../wangjie/README.md)；
+> 调研/环境/交接文档在 [`wangjie/docs/`](../wangjie/docs/)。
+
+## 目录
+
+```
+vision/
+├── runtime/
+│   ├── index.js      startVision(videoElement, onObservation) -> Promise<stop>
+│   ├── signals.js    关键点/blendshape → 信号与事件（纯函数，可单测）
+│   ├── pipeline.js   主线程与 Worker 共用的流水线
+│   ├── emit.js       观察值 → vision.event 协议帧（补 seq / 校验枚举）
+│   ├── worker.classic.js  生成物：classic worker（node tools/build_worker.mjs）
+│   ├── demo.html     观察器页面：摄像头 + 有效/低质/不可用三类样例
+│   └── replay.html   同一 mp4 回放，做有/无视觉对照
+├── tests/
+│   ├── signals.test.mjs   12 项
+│   ├── emit.test.mjs      6 项
+│   ├── pipeline.test.mjs  4 项
+│   ├── make_fixture.mjs   生成可被 tools/replay_contract.py 校验的样例
+│   └── fixtures/          生成物
+├── evaluation/
+│   ├── metrics.py         抢话率 / 该接未接率 / 等待时长 / 额外澄清数
+│   ├── annotations.schema.json
+│   └── samples/demo.jsonl
+├── tools/
+│   ├── serve.py           本地服务（application/wasm + no-store + 多线程）
+│   └── build_worker.mjs   生成 worker.classic.js
+└── README.md              本文件
+```
+
+文档（调研 / 环境 / 交接单）在 [`wangjie/docs/`](../wangjie/docs/)。
+
+## 接口边界（谁负责什么）
+
+| 环节 | 归属 | 说明 |
+| --- | --- | --- |
+| 摄像头轨道 | 陈跃权（页面） | 页面 `getUserMedia` 后把 `<video>` 传进来；`stop()` 不碰轨道 |
+| 视觉观察 | **王杰** | `startVision` 只读视频元素，输出观察值 |
+| 协议头 / seq | 陈跃权（传输层） | 用 `emit.js` 的 `toVisionFrame` + `createSeqCounter` 补齐 |
+| 话轮决策 | 施孔烨 / 陈尧武 | 视觉只是证据之一，不直接决定接话 |
+
+观察值就是 `docs/weekend-modules.md` §5 的形态，不带 `v`/`type`/`session_id`：
+
+```json
+{"t_ms": 850, "event": "mouth_motion", "quality": "good", "confidence": 0.82}
+```
+
+## 30 秒跑起来
+
+```powershell
+# 1) 页面（需要一个 HTTP 源，不能直接 file:// 打开）
+cd vision/runtime
+..\..\.venv\python.exe -m http.server 8421
+# 浏览器打开 http://127.0.0.1:8421/demo.html
+```
+
+不接摄像头时，点「送一条有效/低质/不可用样例」也能验页面接线——这就是周六要交的“两类样例”。
+
+模型与 wasm 走 jsDelivr / Google Storage（版本写死在 `DEFAULT_OPTIONS`，`@mediapipe/tasks-vision@1.2.3`）。
+若演示机不能连外网，把 `wasmRoot` 指向本地目录、把 `face_landmarker.task` 放到 `vision/runtime/models/`，
+再把 `modelUrl` 改成本地路径即可。
+
+### 本地资产（已落盘，不入库）
+
+`vision/runtime/models/` 已被 `.gitignore` 的 `models/` 规则排除，每台机器自己放：
+
+| 文件 | 大小 | 来源 |
+| --- | --- | --- |
+| `models/face_landmarker.task` | 3.59 MB | `storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task` |
+| `models/wasm/vision_wasm_internal.wasm` | 14.0 MB | `cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm/` |
+| `models/wasm/vision_wasm_internal.js` | 321 KB | 同上 |
+| `models/wasm/vision_wasm_module_internal.{wasm,js}` | 14.0 MB / 321 KB | 同上（`useModule` 时才用） |
+
+`face_landmarker.task` 的 SHA-256：`64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff`
+（基线要求"小组共享权重时记下来源和 SHA-256"，换版本时同步更新这里与 `../wangjie/docs/environment.md`）。
+
+`demo.html` / `replay.html` 默认先加载本地资产，失败时自动回退到 CDN，所以断网也能跑。
+
+## 自查命令
+
+```powershell
+# 纯逻辑单测（不需要摄像头、不需要模型）
+cd vision
+node tests/signals.test.mjs
+node tests/emit.test.mjs
+
+# 生成的帧能不能过团队契约（关键：这是和契约的唯一硬连接）
+node tests/make_fixture.mjs
+cd ..
+.\.venv\python.exe tools/replay_contract.py --file vision/tests/fixtures/vision-events.json
+
+# 对照实验指标
+.\.venv\python.exe vision/evaluation/metrics.py --log vision/evaluation/samples/demo.jsonl --compare vision_off vision_on
+```
+
+## 已实现 / 未实现
+
+已实现：
+
+- 10–15 FPS 可调的逐帧观察，亮度取样与画面质量三级（good / low / unavailable）。
+- 三条事件：`mouth_motion`（滞回 + 冷却，不刷屏）、`head_turn`（跨越阈值才发）、`unavailable`（宽限后只发一次，脸回来后重新计）。
+- `model_result` 通道：`pushModelResult()` 强制 `model_version` + 非空 `labels`，与 `contracts/events.v1.json` 对齐。
+- **Web Worker 推理**：`worker.classic.js` 是 classic worker（MediaPipe 用 `importScripts` 载 wasm，module worker 走不通），
+  由 `node vision/tools/build_worker.mjs` 从 `signals.js` + `pipeline.js` + `worker.classic.body.js` 生成。
+  改了这三个源文件后要重新生成；起不来会自动回退主线程。
+- 与契约的自动校验链（Node 产帧 → Python 校验器）。
+- 24 段对照的日志格式与指标脚本。
+
+未实现（依赖他人或需要实机）：
+
+- 真实摄像头下的帧率/光照实测（需要展示机和 Chrome 158）。
+- 接郭子毅的 `vision/training/predict.py`：契约已定，等权重与标签表。
+- 24 段标注片段本身：属于实验素材，不在代码里。
+
+## 已知取舍
+
+- 头部姿态用几何代理（鼻尖相对两眼中点），不用变换矩阵求逆——日志里能解释“为什么判定转头”。
+- `delegate` 默认 `GPU`；核显上实测若更慢，改 `"CPU"`（改 `DEFAULT_OPTIONS.delegate`）。
+- 阈值集中在 `DEFAULT_THRESHOLDS`，正式对照期间应冻结，调参只用验证片段。

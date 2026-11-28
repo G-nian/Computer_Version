@@ -1,0 +1,152 @@
+/**
+ * classic worker 的主体（被 tools/build_worker.mjs 拼到 signals.js + pipeline.js 之后）。
+ *
+ * 为什么必须是 classic worker：
+ *   MediaPipe 的 FilesetResolver 用 self.importScripts() 载 wasm 胶水代码；
+ *   module worker 里没有 importScripts、classic worker 里不能用动态 import，
+ *   所以两边合起来的解只有「classic worker + 静态拼接」。
+ *
+ * 本文件不是模块，不要写 import / export。
+ */
+
+/* global self, createPipeline, OffscreenCanvas */
+
+var visionLandmarker = null;
+var visionPipeline = null;
+var visionProbe = null;
+var visionProbeCtx = null;
+var visionConfig = null;
+
+function visionEstimateBrightness(source) {
+  try {
+    if (!visionProbeCtx) return null;
+    visionProbeCtx.drawImage(source, 0, 0, visionProbe.width, visionProbe.height);
+    var data = visionProbeCtx.getImageData(0, 0, visionProbe.width, visionProbe.height).data;
+    var total = 0;
+    for (var i = 0; i < data.length; i += 4) {
+      total += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+    }
+    return total / (data.length / 4);
+  } catch (e) {
+    return null;
+  }
+}
+
+function visionStage(name, from, t0) {
+  var now = performance.now();
+  self.postMessage({
+    type: "stage",
+    name: name,
+    ms: Math.round(now - from),
+    totalMs: Math.round(now - t0),
+  });
+}
+
+/** 先试本地 vendor，再退回 CDN。importScripts 是同步的，失败用 try/catch 切。 */
+function visionLoadUmd(config, t0) {
+  var local = config.umdUrlLocal || "models/vendor/vision_bundle.js";
+  try {
+    self.importScripts(local);
+  } catch (e1) {
+    if (config.umdUrlRemote) self.importScripts(config.umdUrlRemote);
+    else throw e1;
+  }
+  if (!self.Vision) throw new Error("vision_bundle.js 加载后没有暴露 Vision 全局对象");
+  visionStage("umd(importScripts)", t0, t0);
+}
+
+async function visionInit(config) {
+  visionConfig = config;
+  var t0 = performance.now();
+
+  visionProbe = new OffscreenCanvas(config.probeSize || 32, config.probeSize || 32);
+  visionProbeCtx = visionProbe.getContext("2d", { willReadFrequently: true });
+
+  var t = performance.now();
+  visionPipeline = createPipeline({
+    thresholds: config.thresholds,
+    onObservation: function (observation) {
+      self.postMessage({ type: "observation", observation: observation });
+    },
+  });
+  visionStage("pipeline", t, t0);
+
+  t = performance.now();
+  visionLoadUmd(config, t0);
+  visionStage("umd", t, t0);
+
+  t = performance.now();
+  var fileset = await self.Vision.FilesetResolver.forVisionTasks(config.wasmRoot);
+  visionStage("fileset", t, t0);
+
+  t = performance.now();
+  visionLandmarker = await self.Vision.FaceLandmarker.createFromOptions(fileset, {
+    baseOptions: { modelAssetPath: config.modelUrl, delegate: config.delegate },
+    runningMode: "VIDEO",
+    numFaces: config.numFaces || 1,
+    outputFaceBlendshapes: true,
+    outputFacialTransformationMatrixes: true,
+    minFaceDetectionConfidence: 0.5,
+    minFacePresenceConfidence: 0.5,
+    minTrackingConfidence: 0.5,
+  });
+  visionStage("createFromOptions(wasm编译+模型)", t, t0);
+
+  self.postMessage({ type: "ready", totalMs: Math.round(performance.now() - t0) });
+}
+
+self.onmessage = async function (event) {
+  var message = event.data;
+  if (!message || typeof message !== "object") return;
+
+  if (message.type === "init") {
+    try {
+      await visionInit(message.config);
+    } catch (error) {
+      self.postMessage({
+        type: "error",
+        message: String(error && error.message ? error.message : error),
+      });
+    }
+    return;
+  }
+
+  if (message.type === "close") {
+    try {
+      if (visionLandmarker && visionLandmarker.close) visionLandmarker.close();
+    } catch (e) {
+      /* 忽略 */
+    }
+    visionLandmarker = null;
+    self.close();
+    return;
+  }
+
+  if (message.type === "frame") {
+    var bitmap = message.bitmap;
+    var tMs = message.t_ms;
+    if (!visionLandmarker || !visionPipeline) {
+      if (bitmap && bitmap.close) bitmap.close();
+      self.postMessage({ type: "tick", t_ms: tMs });
+      return;
+    }
+    try {
+      var result = visionLandmarker.detectForVideo(bitmap, tMs);
+      var face = result && result.faceLandmarks && result.faceLandmarks[0] ? result.faceLandmarks[0] : null;
+      visionPipeline.feed({
+        t_ms: tMs,
+        landmarks: face,
+        blendshapes: result ? result.faceBlendshapes : null,
+        brightness: face ? visionEstimateBrightness(bitmap) : null,
+      });
+    } catch (error2) {
+      self.postMessage({
+        type: "error",
+        message: String(error2 && error2.message ? error2.message : error2),
+      });
+    } finally {
+      if (bitmap && bitmap.close) bitmap.close();
+      self.postMessage({ type: "tick", t_ms: tMs });
+    }
+  }
+};

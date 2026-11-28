@@ -139,6 +139,10 @@ self.onmessage = async function (event) {
         blendshapes: result ? result.faceBlendshapes : null,
         brightness: face ? visionEstimateBrightness(bitmap) : null,
       });
+      // M4：页面开了调试面板时才回传判据快照
+      if (visionConfig && visionConfig.debug) {
+        self.postMessage({ type: "debug", debug: visionPipeline.debug() });
+      }
     } catch (error2) {
       self.postMessage({
         type: "error",

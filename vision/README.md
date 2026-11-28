@@ -19,9 +19,11 @@ vision/
 │   ├── pipeline.js   主线程与 Worker 共用的流水线
 │   ├── emit.js       观察值 → vision.event 协议帧（补 seq / 校验枚举）
 │   ├── attach.js     给页面的一行接入：startVision → 补头 → send（含 transport 门槛）
+│   ├── timeline.js   固定时间轴调度器（无摄像头时替代摄像头）
 │   ├── worker.classic.js  生成物：classic worker（node tools/build_worker.mjs）
 │   ├── demo.html     观察器页面：摄像头 + 有效/低质/不可用三类样例
-│   └── replay.html   同一 mp4 回放，做有/无视觉对照
+│   ├── replay.html   同一 mp4 回放，做有/无视觉对照
+│   └── timeline.html 固定时间轴替身：按 t_ms 发帧，可只打印也可直连 WebSocket
 ├── tests/
 │   ├── signals.test.mjs   12 项
 │   ├── emit.test.mjs      6 项
@@ -113,6 +115,10 @@ node tests/signals.test.mjs
 node tests/emit.test.mjs
 node tests/pipeline.test.mjs
 node tests/attach.test.mjs
+node tests/timeline.test.mjs
+
+# 固定时间轴替身（不接摄像头，直接给服务端喂帧）
+#   浏览器打开 http://127.0.0.1:8421/vision/runtime/timeline.html
 
 # 生成的帧能不能过团队契约（关键：这是和契约的唯一硬连接）
 node tests/make_fixture.mjs
@@ -138,6 +144,10 @@ cd ..
 - **Web Worker 推理**：`worker.classic.js` 是 classic worker（MediaPipe 用 `importScripts` 载 wasm，module worker 走不通），
   由 `node vision/tools/build_worker.mjs` 从 `signals.js` + `pipeline.js` + `worker.classic.body.js` 生成。
   改了这三个源文件后要重新生成；起不来会自动回退主线程。
+- **固定时间轴替身**（`timeline.js` + `timeline.html`）：按 `t_ms` 依次发帧，没有摄像头也能让服务端验证时序与降级；
+  内置 demo 夹具在 `tests/fixtures/timeline-demo.json`。
+- **调试依据输出**（`onDebug` / `vision.lastDebug`）：每帧给出 `raw/smoothed/mouthActive/yaw/quality/reasons/
+  brightness/faceRatio`，页面调试面板可直接显示“为什么判成 low 或转头”。
 - 与契约的自动校验链（Node 产帧 → Python 校验器）。
 - 24 段对照的日志格式与指标脚本。
 

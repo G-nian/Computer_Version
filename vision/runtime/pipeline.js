@@ -19,7 +19,14 @@ export function createPipeline(options = {}) {
     feed(frame) {
       const observation = tracker.push(frame);
       if (observation && options.onObservation) options.onObservation(observation);
+      // M4：每帧都回调判据快照（与是否发事件无关），供调试面板展示依据
+      if (options.onDebug) options.onDebug(tracker.debug(), observation);
       return observation;
+    },
+
+    /** 最近一帧的判据快照 */
+    debug() {
+      return tracker.debug();
     },
 
     /** 扩类分类器结果；label 与 model_version 的约束见 contracts/events.v1.json */

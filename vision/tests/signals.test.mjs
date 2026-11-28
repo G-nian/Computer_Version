@@ -163,6 +163,31 @@ test("tracker：连续两帧超阈才触发", () => {
   assert.ok(emitted[0].confidence > 0.3, `confidence 应接近真实活动量，实际 ${emitted[0].confidence}`);
 });
 
+test("tracker.debug 暴露判据依据（M4）", () => {
+  const tracker = createSignalTracker();
+  const base = { landmarks: centeredFace(), blendshapes: blend([["jawOpen", 0.6]]), brightness: 130 };
+
+  tracker.push({ ...base, t_ms: 100 });
+  const talking = tracker.debug();
+  assert.equal(talking.face, true);
+  assert.equal(talking.quality, "good");
+  assert.ok(talking.raw > 0.4, `raw=${talking.raw}`);
+  assert.deepEqual(talking.reasons, []);
+
+  // 太暗 → quality 变 low 且 reasons 写明原因
+  tracker.push({ ...base, t_ms: 200, brightness: 5 });
+  const dark = tracker.debug();
+  assert.equal(dark.quality, "low");
+  assert.ok(dark.reasons.includes("too_dark"), JSON.stringify(dark.reasons));
+
+  // 无人脸 → reasons 为 no_face
+  tracker.push({ t_ms: 300, landmarks: null, blendshapes: null, brightness: null });
+  const none = tracker.debug();
+  assert.equal(none.face, false);
+  assert.deepEqual(none.reasons, ["no_face"]);
+  assert.equal(none.quality, "unavailable");
+});
+
 test("tracker.pushModelResult 强制 model_version 与非空 labels", () => {
   const tracker = createSignalTracker();
   assert.throws(() => tracker.pushModelResult({ t_ms: 10, labels: [], model_version: "v1" }));

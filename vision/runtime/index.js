@@ -48,6 +48,8 @@ export const DEFAULT_OPTIONS = {
   onError: null,
   /** 加载阶段回调 (name, ms, totalMs)，用于定位"加载很久"到底卡在哪一步 */
   onStage: null,
+  /** M4：每帧的判据快照回调 (debug, observation)，给页面的调试面板用 */
+  onDebug: null,
   /** 每秒回调一次 {fps, processed, errors, elapsedMs}，用于记录实测帧率 */
   onStats: null,
   /** 统计上报间隔（毫秒） */
@@ -106,7 +108,7 @@ function createStats(config, clock) {
 /* ------------------------------------------------------------------ 主线程模式 */
 
 async function startOnMainThread(videoElement, onObservation, config, clock) {
-  const pipeline = createPipeline({ thresholds: config.thresholds, onObservation });
+  const pipeline = createPipeline({ thresholds: config.thresholds, onObservation, onDebug: config.onDebug });
   const stats = createStats(config, clock);
   const probe = document.createElement("canvas");
   probe.width = config.probeSize;
@@ -253,6 +255,8 @@ async function startWithWorker(videoElement, onObservation, config, clock) {
     if (!message) return;
     if (message.type === "observation") {
       onObservation(message.observation);
+    } else if (message.type === "debug") {
+      config.onDebug?.(message.debug, null);
     } else if (message.type === "stage") {
       config.onStage?.(message.name, message.ms, message.totalMs);
     } else if (message.type === "tick") {
@@ -276,6 +280,8 @@ async function startWithWorker(videoElement, onObservation, config, clock) {
       numFaces: config.numFaces,
       probeSize: config.probeSize,
       thresholds: config.thresholds,
+      // 只有页面要用调试面板时才让 Worker 每帧回传判据，避免无谓的消息量
+      debug: Boolean(config.onDebug),
     },
   });
 

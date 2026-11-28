@@ -41,7 +41,18 @@ export function attachVision({
   let stopVision = null;
   let disposed = false;
   let lastError = null;
+  let lastDebug = null;
   let delivered = 0;
+
+  const debugHook =
+    typeof options.onDebug === "function"
+      ? (snapshot) => {
+          lastDebug = snapshot;
+          options.onDebug(snapshot);
+        }
+      : (snapshot) => {
+          lastDebug = snapshot;
+        };
 
   async function start() {
     if (disposed) throw new Error("attachVision: 已 dispose");
@@ -64,7 +75,7 @@ export function attachVision({
           lastError = error;
         }
       },
-      { now: sessionNow, ...options }
+      { now: sessionNow, ...options, onDebug: debugHook }
     );
   }
 
@@ -99,6 +110,10 @@ export function attachVision({
     },
     get lastError() {
       return lastError;
+    },
+    /** M4：最近一帧的判据快照（面/嘴/头/质量/reasons），调试面板直接读 */
+    get lastDebug() {
+      return lastDebug;
     },
     gate: TRANSPORT_GATE,
   };

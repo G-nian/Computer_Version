@@ -212,6 +212,22 @@ export function createSignalTracker(options = {}) {
   let lastEmit = { mouth_motion: -Infinity, head_turn: -Infinity, unavailable: -Infinity };
   let firstMs = null;
 
+  /** M4：最近一帧的判据快照，供调试面板显示"为什么这么判"。 */
+  let lastDebug = {
+    t_ms: 0,
+    face: false,
+    raw: 0,
+    smoothed: 0,
+    mouthActive: false,
+    mouthAbove: 0,
+    yaw: 0,
+    headTurned: false,
+    quality: "unavailable",
+    reasons: ["no_face"],
+    brightness: null,
+    faceRatio: 0,
+  };
+
   function reset() {
     smoothedMouth = 0;
     mouthActive = false;
@@ -221,6 +237,12 @@ export function createSignalTracker(options = {}) {
     unavailableSent = false;
     lastEmit = { mouth_motion: -Infinity, head_turn: -Infinity, unavailable: -Infinity };
     firstMs = null;
+    lastDebug = { ...lastDebug, face: false, reasons: ["no_face"], quality: "unavailable" };
+  }
+
+  /** 只读快照：不参与判定，纯给调试面板/日志用。 */
+  function debug() {
+    return { ...lastDebug };
   }
 
   /**
@@ -239,6 +261,20 @@ export function createSignalTracker(options = {}) {
       // 从未见过脸时从第一帧开始计时，避免一开页面就报不可用
       const base = lastFaceMs === -Infinity ? firstMs : lastFaceMs;
       const gap = t - base;
+      lastDebug = {
+        t_ms: t,
+        face: false,
+        raw: 0,
+        smoothed: round3(smoothedMouth),
+        mouthActive: false,
+        mouthAbove: 0,
+        yaw: 0,
+        headTurned: false,
+        quality: "unavailable",
+        reasons: ["no_face"],
+        brightness: frame.brightness ?? null,
+        faceRatio: 0,
+      };
       if (!unavailableSent && gap >= thresholds.faceGraceMs && t - lastEmit.unavailable >= thresholds.cooldownMs) {
         unavailableSent = true;
         lastEmit.unavailable = t;
@@ -254,7 +290,7 @@ export function createSignalTracker(options = {}) {
     const raw = mouthActivity(map);
     smoothedMouth = smoothedMouth + (raw - smoothedMouth) * thresholds.smooth;
 
-    const { quality } = assessQuality({
+    const { quality, reasons, box } = assessQuality({
       landmarks: frame.landmarks,
       brightness: frame.brightness,
       thresholds,
@@ -262,7 +298,7 @@ export function createSignalTracker(options = {}) {
     const pose = headPose(frame.landmarks);
 
     // 嘴部：消抖用「原始值连续 N 帧超阈」判定，避免单帧尖峰被 EMA 拖长而误触发；
-// 释放用 EMA 回落 + 原始值同时低，避免在阈值附近抖动。
+    // 释放用 EMA 回落 + 原始值同时低，避免在阈值附近抖动。
     if (!mouthActive) {
       if (raw >= thresholds.mouthOn) {
         mouthAbove += 1;
@@ -275,6 +311,27 @@ export function createSignalTracker(options = {}) {
       mouthAbove = 0;
     }
 
+    // 头部：只在"从回正到偏开"的跨越时刻发一条
+    const yaw = pose ? Math.abs(pose.yaw) : 0;
+    if (!headTurned && yaw >= thresholds.yawOn) headTurned = true;
+    else if (headTurned && yaw <= thresholds.yawOff) headTurned = false;
+
+    // M4：每帧都更新调试快照（含命中的具体依据），与是否发事件无关
+    lastDebug = {
+      t_ms: t,
+      face: true,
+      raw: round3(raw),
+      smoothed: round3(smoothedMouth),
+      mouthActive,
+      mouthAbove,
+      yaw: round3(yaw),
+      headTurned,
+      quality,
+      reasons: reasons.length ? reasons : [],
+      brightness: typeof frame.brightness === "number" ? Math.round(frame.brightness) : null,
+      faceRatio: box ? round3(box.area) : 0,
+    };
+
     if (mouthActive && t - lastEmit.mouth_motion >= thresholds.cooldownMs) {
       lastEmit.mouth_motion = t;
       return {
@@ -284,11 +341,6 @@ export function createSignalTracker(options = {}) {
         confidence: round3(clamp01(Math.max(raw, smoothedMouth))),
       };
     }
-
-    // 头部：只在"从回正到偏开"的跨越时刻发一条
-    const yaw = pose ? Math.abs(pose.yaw) : 0;
-    if (!headTurned && yaw >= thresholds.yawOn) headTurned = true;
-    else if (headTurned && yaw <= thresholds.yawOff) headTurned = false;
 
     if (headTurned && t - lastEmit.head_turn >= thresholds.cooldownMs) {
       lastEmit.head_turn = t;
@@ -328,6 +380,8 @@ export function createSignalTracker(options = {}) {
     push,
     pushModelResult,
     reset,
+    /** M4：最近一帧的判据快照（含 reasons），供调试面板显示“为什么这么判” */
+    debug,
     get state() {
       return { smoothedMouth, mouthActive, headTurned, unavailableSent };
     },

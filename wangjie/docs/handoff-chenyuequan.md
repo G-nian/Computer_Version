@@ -104,6 +104,43 @@ logical.vision_at = monotonic() if usable else 0.0
   `head_turn` 刚好过阈时约 0.5；弱活动（<0.5）会被服务端忽略——这是**设计意图**，不驱动表情；
 - `model_result` 目前 transport 不消费，用于离线对照与课程汇报。
 
+## 3.2 调试依据（你的调试面板可以直接显示）
+
+`attachVision` 的 `options.onDebug` 每帧回调一次判据快照（不影响发帧）：
+
+```js
+const vision = attachVision({
+  video, send, sessionId, now: () => sessionNow(),
+  options: { onDebug: (d) => showDebugPanel(d) },   // d = 下面这个对象
+});
+
+// 或者随时读最近一帧
+vision.lastDebug;
+```
+
+字段：`{ t_ms, face, raw, smoothed, mouthActive, mouthAbove, yaw, headTurned, quality, reasons, brightness, faceRatio }`
+
+- `reasons` 是命中的具体原因：`no_landmarks` / `no_face` / `face_too_small` / `too_dark` / `turned_away`；
+- 演示时可以直接念：“这一帧判成 low，是因为 `too_dark` 且 `faceRatio=0.011`”。
+
+对照基线 §6.1「调试面板显示命中的具体依据」，这条正好补上。
+
+## 3.3 固定时间轴（给陈尧武：没有摄像头也能联调）
+
+分工表要求「给陈尧武固定时间轴，可先替代摄像头」，已实现：
+
+```
+http://127.0.0.1:8421/vision/runtime/timeline.html
+```
+
+- 两种模式：**只打印**（不联网，把帧复制走）与 **连 WebSocket 直接发**（默认 `ws://127.0.0.1:5050/ws/session`）；
+- WS 模式会先发一条 `session.ready`（`audio_output=false`），再按 `t_ms` 依次发视觉事件；
+  `session_id` 必须是服务端已知会话（先 `GET /api/session/bootstrap`）；
+- 内置时间轴 `vision/tests/fixtures/timeline-demo.json` 覆盖：说话→转头→低质→不可用→`model_result`，7 条 / 约 4.2 s；
+- 也可以上传自己的 JSON；格式 `{items:[{t_ms,event,quality,confidence,...}]}`，`t_ms` 必须严格递增（不合法会当场报错）。
+
+这样服务端能验证：`seq` 递增、`quality=good && confidence≥0.5` 才开 attentive 窗口、`unavailable` 只来一次。
+
 ## 4. 责任边界
 
 | 事项 | 谁做 |

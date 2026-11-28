@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "kind": "fixture",
+  "model_version": "fixture-only",
+  "label_version": "fixture-v1",
+  "status_note": "Interface fixture only. No trained facial-expression weights are available. Always returns unknown."
+}

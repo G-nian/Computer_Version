@@ -1,0 +1,6 @@
+# Training environment is separate from the web/voice environment.
+# Locally tested on CPython 3.12.10, Windows x64 CPU; record your actual versions.
+torch==2.14.1
+torchvision==0.29.1
+Pillow==12.3.0
+numpy==2.5.4

@@ -1,0 +1,57 @@
+{
+  "source_url": "https://raw.githubusercontent.com/microsoft/FERPlus/ae2128abf776409c93e50cf7c9d87180673314e6/fer2013new.csv",
+  "source_commit": "ae2128abf776409c93e50cf7c9d87180673314e6",
+  "source_sha256": "2f71b94d5f2c2cde875221739ca38b68b6b0983f035e5d701e29e745eb67b151",
+  "annotation_rows": 35887,
+  "majority_policy": "unique winner > half of ALL votes; unknown/NF excluded",
+  "retained_counts": {
+    "train": {
+      "neutral": 7495,
+      "happiness": 7083,
+      "surprise": 2742,
+      "sadness": 2384,
+      "anger": 1643,
+      "disgust": 46,
+      "fear": 340,
+      "contempt": 78
+    },
+    "val": {
+      "neutral": 1063,
+      "happiness": 847,
+      "surprise": 378,
+      "sadness": 279,
+      "anger": 234,
+      "disgust": 13,
+      "fear": 40,
+      "contempt": 8
+    },
+    "test": {
+      "neutral": 936,
+      "happiness": 872,
+      "surprise": 341,
+      "sadness": 295,
+      "anger": 219,
+      "disgust": 7,
+      "fear": 50,
+      "contempt": 9
+    }
+  },
+  "excluded": {
+    "no_strict_majority": 8283,
+    "unknown_or_not_face": 202
+  },
+  "images_available": false,
+  "trained": false,
+  "unit": "image",
+  "source_resolution": [
+    48,
+    48
+  ],
+  "fps": null,
+  "speaking_context": "not annotated",
+  "verified_subject_ids": false,
+  "subject_disjoint_verified": false,
+  "annotation_license": "Microsoft FERPlus MIT; does not establish rights to FER2013 image content",
+  "image_source": "https://www.kaggle.com/c/challenges-in-representation-learning-facial-expression-recognition-challenge/data",
+  "image_license": "Must verify original data access/use terms before training or redistribution"
+}

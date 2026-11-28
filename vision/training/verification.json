@@ -1,0 +1,23 @@
+{
+  "passed": true,
+  "purpose": "synthetic pipeline verification only",
+  "real_expression_training": false,
+  "samples": 24,
+  "trained_epochs": 1,
+  "device": "cpu",
+  "stages": [
+    "train",
+    "save",
+    "load",
+    "predict",
+    "evaluate",
+    "reject_weight_tampering"
+  ],
+  "prediction": {
+    "schema_version": 1,
+    "model_version": "synthetic-smoke-only",
+    "label_version": "ferplus-proposed-v1",
+    "status": "unknown",
+    "labels": []
+  }
+}

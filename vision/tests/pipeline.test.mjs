@@ -59,6 +59,29 @@ test("pipeline.reset 之后重新计时", () => {
   assert.equal(seen.length, 2, "reset 后应能再次报 unavailable");
 });
 
+test("pipeline 在 calibrateMs 到点后回调一次 onCalibration（M2）", () => {
+  const reports = [];
+  const pipeline = createPipeline({ calibrateMs: 200, onCalibration: (result) => reports.push(result) });
+  const base = { landmarks: centeredFace(), blendshapes: blend([["jawOpen", 0.01]]), brightness: 130 };
+  for (let t = 0; t <= 400; t += 50) pipeline.feed({ ...base, t_ms: t });
+  assert.equal(reports.length, 1, "应只上报一次");
+  assert.equal(reports[0].verdict, "good");
+  assert.ok(reports[0].frames >= 4);
+
+  pipeline.feed({ ...base, t_ms: 500 });
+  assert.equal(reports.length, 1, "上报后不再重复");
+});
+
+test("pipeline.finishCalibration 能提前结项（例如用户提前关摄像头）", () => {
+  const reports = [];
+  const pipeline = createPipeline({ calibrateMs: 5000, onCalibration: (result) => reports.push(result) });
+  pipeline.feed({ t_ms: 0, landmarks: centeredFace(), blendshapes: blend([["jawOpen", 0.01]]), brightness: 130 });
+  pipeline.finishCalibration();
+  assert.equal(reports.length, 1);
+  pipeline.finishCalibration();
+  assert.equal(reports.length, 1);
+});
+
 test("pipeline.pushModelResult 透传并遵守契约", () => {
   const seen = [];
   const pipeline = createPipeline({ onObservation: (o) => seen.push(o) });

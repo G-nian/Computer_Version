@@ -50,6 +50,10 @@ export const DEFAULT_OPTIONS = {
   onStage: null,
   /** M4：每帧的判据快照回调 (debug, observation)，给页面的调试面板用 */
   onDebug: null,
+  /** M2：加载期校准时长（毫秒）。0 表示关闭；基线要求 1–2 秒 */
+  calibrateMs: 1500,
+  /** M2：校准完成回调，收到可见性/取景/侧脸/光照与建议 */
+  onCalibration: null,
   /** 每秒回调一次 {fps, processed, errors, elapsedMs}，用于记录实测帧率 */
   onStats: null,
   /** 统计上报间隔（毫秒） */
@@ -108,7 +112,13 @@ function createStats(config, clock) {
 /* ------------------------------------------------------------------ 主线程模式 */
 
 async function startOnMainThread(videoElement, onObservation, config, clock) {
-  const pipeline = createPipeline({ thresholds: config.thresholds, onObservation, onDebug: config.onDebug });
+  const pipeline = createPipeline({
+    thresholds: config.thresholds,
+    onObservation,
+    onDebug: config.onDebug,
+    calibrateMs: config.calibrateMs,
+    onCalibration: config.onCalibration,
+  });
   const stats = createStats(config, clock);
   const probe = document.createElement("canvas");
   probe.width = config.probeSize;
@@ -207,6 +217,7 @@ async function startOnMainThread(videoElement, onObservation, config, clock) {
     if (stopped) return;
     stopped = true;
     cancelAnimationFrame(rafId);
+    pipeline.finishCalibration();
     pipeline.reset();
     stats.dispose();
     try {
@@ -257,6 +268,8 @@ async function startWithWorker(videoElement, onObservation, config, clock) {
       onObservation(message.observation);
     } else if (message.type === "debug") {
       config.onDebug?.(message.debug, null);
+    } else if (message.type === "calibration") {
+      config.onCalibration?.(message.result);
     } else if (message.type === "stage") {
       config.onStage?.(message.name, message.ms, message.totalMs);
     } else if (message.type === "tick") {
@@ -280,6 +293,7 @@ async function startWithWorker(videoElement, onObservation, config, clock) {
       numFaces: config.numFaces,
       probeSize: config.probeSize,
       thresholds: config.thresholds,
+      calibrateMs: config.calibrateMs,
       // 只有页面要用调试面板时才让 Worker 每帧回传判据，避免无谓的消息量
       debug: Boolean(config.onDebug),
     },

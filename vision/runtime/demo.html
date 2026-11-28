@@ -71,6 +71,7 @@
       <span id="stats"></span>
     </div>
     <div class="row"><span id="diag"></span></div>
+    <div class="row"><span id="debug" class="note"></span></div>
 
     <div class="row">
       <button id="copy" disabled>复制诊断（点一下，然后粘给我）</button>
@@ -110,6 +111,7 @@
       const statusEl = document.getElementById("status");
       const statsEl = document.getElementById("stats");
       const diagEl = document.getElementById("diag");
+      const debugEl = document.getElementById("debug");
       const logEl = document.getElementById("log");
       const startBtn = document.getElementById("start");
       const stopBtn = document.getElementById("stop");
@@ -122,6 +124,7 @@
       const dumpEl = document.getElementById("dump");
       const stages = [];
       let previewRaf = 0;
+      let calibrationText = "";
       let lastSample = { text: "（摄像头未打开）", at: null };
 
       const sessionId = new URLSearchParams(location.search).get("session") || "S-local-01";
@@ -267,6 +270,12 @@
           "## 加载阶段（每步耗时）",
           stages.length ? stages.map((s) => `- ${s}`).join("\n") : "- （还没有阶段记录）",
           "",
+          "## 加载期校准（M2）",
+          calibrationText || "（尚未完成校准）",
+          "",
+          "## 当前判据（M3/M4/M5）",
+          debugEl.textContent || "（还没收到帧）",
+          "",
           "## 事件（最近 12 条：seq · t_ms · event · quality · confidence · model_version）",
           rows.length ? rows.join("\n") : "（还没有事件）",
         ].join("\n");
@@ -336,6 +345,28 @@
               stages.push(line);
               console.log(`[vision stage] ${line}`);
               statusEl.textContent = `加载中：${line}`;
+              refreshDump();
+            },
+            // M2：加载期校准结论（可见性/取景/侧脸/光照 + 建议）
+            onCalibration: (result) => {
+              console.log("[vision calibration]", result);
+              calibrationText =
+                `校准：${result.verdict}` +
+                (result.reasons?.length ? `（${result.reasons.join("/")}）` : "") +
+                ` · 距离 ${result.guidance?.distance ?? "?"} · 光照 ${result.guidance?.lighting ?? "?"}` +
+                ` · 头部 ${result.guidance?.headPose ?? "?"} · 视线 ${result.guidance?.gaze ?? "?"}` +
+                ` · 建议首轮${result.guidance?.engageFromFirstTurn ? "启用" : "不启用"}视觉`;
+              diagEl.textContent = [describeVideo(), calibrationText].join("\n");
+            },
+            // M4：每帧判据（画面质量原因 + 滑窗统计 + 视线代理）
+            onDebug: (snapshot) => {
+              if (!snapshot) return;
+              debugEl.textContent =
+                `判据：face=${snapshot.face} quality=${snapshot.quality}` +
+                (snapshot.reasons?.length ? `(${snapshot.reasons.join("/")})` : "") +
+                ` raw=${snapshot.raw} 窗均=${snapshot.window?.mean} 活跃占比=${snapshot.window?.activeRatio}` +
+                ` gaze=${snapshot.gazeX ?? "?"}${snapshot.lookingAtCamera ? "（看镜头）" : ""}` +
+                (snapshot.raw !== undefined && snapshot.window ? ` 阈=${snapshot.mouthActive ? "动的" : "静的"}` : "");
               refreshDump();
             },
           };

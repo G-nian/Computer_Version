@@ -65,6 +65,10 @@ async function visionInit(config) {
   var t = performance.now();
   visionPipeline = createPipeline({
     thresholds: config.thresholds,
+    calibrateMs: config.calibrateMs || 0,
+    onCalibration: function (result) {
+      self.postMessage({ type: "calibration", result: result });
+    },
     onObservation: function (observation) {
       self.postMessage({ type: "observation", observation: observation });
     },

@@ -20,6 +20,7 @@ vision/
 │   ├── emit.js       观察值 → vision.event 协议帧（补 seq / 校验枚举）
 │   ├── attach.js     给页面的一行接入：startVision → 补头 → send（含 transport 门槛）
 │   ├── timeline.js   固定时间轴调度器（无摄像头时替代摄像头）
+│   ├── calibrate.js  加载期视觉校准（M2）：可见性/取景/侧脸/光照 → 建议
 │   ├── worker.classic.js  生成物：classic worker（node tools/build_worker.mjs）
 │   ├── demo.html     观察器页面：摄像头 + 有效/低质/不可用三类样例
 │   ├── replay.html   同一 mp4 回放，做有/无视觉对照
@@ -116,6 +117,7 @@ node tests/emit.test.mjs
 node tests/pipeline.test.mjs
 node tests/attach.test.mjs
 node tests/timeline.test.mjs
+node tests/calibrate.test.mjs
 
 # 固定时间轴替身（不接摄像头，直接给服务端喂帧）
 #   浏览器打开 http://127.0.0.1:8421/vision/runtime/timeline.html
@@ -147,7 +149,14 @@ cd ..
 - **固定时间轴替身**（`timeline.js` + `timeline.html`）：按 `t_ms` 依次发帧，没有摄像头也能让服务端验证时序与降级；
   内置 demo 夹具在 `tests/fixtures/timeline-demo.json`。
 - **调试依据输出**（`onDebug` / `vision.lastDebug`）：每帧给出 `raw/smoothed/mouthActive/yaw/quality/reasons/
-  brightness/faceRatio`，页面调试面板可直接显示“为什么判成 low 或转头”。
+  brightness/faceRatio/centerX/gazeX/gazeY/lookingAtCamera/window`，页面调试面板可直接显示“为什么判成 low 或转头”。
+- **加载期校准**（M2，`calibrateMs` 默认 1500）：进页面后取 1.5 s 画面，回调 `onCalibration` 给出
+  `verdict/reasons/visibility/faceRatio/brightness/yaw` 与 `guidance`（距离、光照、头部朝向、视线、
+  `initialGaze`、`engageFromFirstTurn`），对应基线 §2。
+- **回视代理**（M3）：`eyeGaze()` 用虹膜相对眼框中心的偏移给出 -1..1 的方向代理（不是真实视点），
+  `lookingAtCamera` 可作“看回镜头”的补充证据；不新增事件类型，只进调试快照。
+- **滑动窗口**（M5）：`windowMs` 默认 600 ms（落在基线 0.5–1 s 内），调试快照给 `window.mean` 与
+  `window.activeRatio`，让“仍在续说”可解释；判定仍用 EMA + 连续帧消抖。
 - 与契约的自动校验链（Node 产帧 → Python 校验器）。
 - 24 段对照的日志格式与指标脚本。
 

@@ -7,9 +7,16 @@
  */
 
 import { createSignalTracker } from "./signals.js";
+import { createCalibration } from "./calibrate.js";
 
 export function createPipeline(options = {}) {
   const tracker = createSignalTracker({ thresholds: options.thresholds });
+  // M2：加载期校准——复用同一条流水线采样，不额外加载模型
+  const calibration =
+    options.calibrateMs > 0
+      ? createCalibration({ durationMs: options.calibrateMs, thresholds: options.thresholds })
+      : null;
+  let calibrationReported = false;
 
   return {
     /**
@@ -18,10 +25,36 @@ export function createPipeline(options = {}) {
      */
     feed(frame) {
       const observation = tracker.push(frame);
+      const snapshot = tracker.debug();
+
+      if (calibration && !calibrationReported) {
+        calibration.add({
+          t_ms: frame.t_ms,
+          face: snapshot.face,
+          faceRatio: snapshot.faceRatio,
+          brightness: snapshot.brightness,
+          yaw: snapshot.yaw,
+          centerX: snapshot.centerX,
+          gazeX: snapshot.gazeX,
+        });
+        if (calibration.done()) {
+          calibrationReported = true;
+          options.onCalibration?.(calibration.result());
+        }
+      }
+
       if (observation && options.onObservation) options.onObservation(observation);
       // M4：每帧都回调判据快照（与是否发事件无关），供调试面板展示依据
-      if (options.onDebug) options.onDebug(tracker.debug(), observation);
+      if (options.onDebug) options.onDebug(snapshot, observation);
       return observation;
+    },
+
+    /** 提前结束校准（例如用户提前关闭摄像头） */
+    finishCalibration() {
+      if (calibration && !calibrationReported) {
+        calibrationReported = true;
+        options.onCalibration?.(calibration.result());
+      }
     },
 
     /** 最近一帧的判据快照 */

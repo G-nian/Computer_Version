@@ -76,9 +76,12 @@ node vision/tools/build_worker.mjs
 | 阈值标定 | 完成 | 修掉静默误触发：起判 0.09/0.055 + 连续两帧消抖；静默残余 0.02–0.05 不再出事件 |
 | 契约对接 | 完成 | 自产 4 帧过 `tools/replay_contract.py`；交接单里的样例也机器校验过 |
 | 本地资产（断网可跑） | 完成 | 模型 3.59 MB（SHA-256 `64184e22…c9ff`）、wasm 28.6 MB、UMD bundle 156 KB |
-| 单元测试 | 完成 | 26 项（12 信号 / 6 事件 / 4 流水线 / 4 接入）+ 6 项 python（适配器），全绿 |
+| 单元测试 | 完成 | 43 项（15 信号 / 6 事件 / 6 流水线 / 4 接入 / 6 时间轴 / 6 校准）+ 6 项 python（适配器），全绿 |
 | 接上家（郭子毅 `predict.py`） | 完成 | `model_result_adapter.py`：权重包核对（M6）+ 结果转 `model_result`；`unknown` 不发事件；已用上游 fixture 端到端跑通 |
 | 给下家（陈跃权页面） | 完成 | `attach.js` 一行接入；已内置 `transport.py` 的 `quality=good && confidence≥0.5 && seq 严格递增` 门槛 |
+| M2 加载期校准 | 完成 | `calibrate.js` + `onCalibration`；6 项单测 |
+| M3 回视/视线代理 | 完成 | `eyeGaze()` + `lookingAtCamera`；含单测 |
+| M5 滑窗口径 | 完成 | `windowMs=600`，`window.mean/activeRatio` 进调试快照 |
 | M1 固定时间轴替身 | 完成 | `runtime/timeline.js` + `timeline.html` + `tests/fixtures/timeline-demo.json`；6 项单测；支持只打印 / 直连 WebSocket |
 | M4 调试依据输出 | 完成 | `onDebug` / `vision.lastDebug`：raw、smoothed、yaw、quality、reasons、brightness、faceRatio；含 1 项单测 |
 | 24 段对照的指标与格式 | 完成 | `evaluation/metrics.py` 可出四类指标；样例日志跑通 |
@@ -95,10 +98,10 @@ node vision/tools/build_worker.mjs
 - **候选权重验收与部署**（W8）：同上，依赖郭子毅交付物。
 - **自查遗漏**（2026-11-28 对照 docs 逐条比对后补记，详见进度报告 §6.1）：
   - ~~M1 固定时间轴替身~~：**已完成**（`timeline.js` + `timeline.html`，可只打印或直连 WebSocket）；
-  - M2 加载期视觉校准：基线 §2 要求取相机 1–2 秒画面输出可见性/取景/侧脸/光照，尚未实现；
-  - M3 回视/视线代理：基线 §1.2、§6.1 要求虹膜方向代理，目前只有头部几何，虹膜索引未使用；
+  - ~~M2 加载期视觉校准~~：**已完成**（`calibrate.js`，`calibrateMs` 默认 1500，回调 `onCalibration`）；
+  - ~~M3 回视/视线代理~~：**已完成**（`eyeGaze()` 用虹膜偏移给方向代理，进调试快照）；
   - ~~M4 调试依据输出~~：**已完成**（`onDebug` / `vision.lastDebug` 暴露 reasons 等判据）；
-  - M5 0.5–1 秒滑动窗口：现在用 EMA 近似，未按文档口径成文；
+  - ~~M5 0.5–1 秒滑动窗口~~：**已完成口径**（`windowMs` 默认 600 ms，调试快照给窗口均值与活跃占比）；
   - ~~M6 权重包验收脚本~~：**已完成**（`check-manifest`，6 项 python 测试覆盖）；
   - M7 24 段采集方案：片段分组、台词、标注与打点流程未成文。
 - **演示第 5 步**（W10）：回放有无视觉结果 + 扩类类别表与混淆矩阵，需要 W5/W8 的先决数据。

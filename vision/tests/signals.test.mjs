@@ -6,6 +6,7 @@ import {
   blendshapeMap,
   createSignalTracker,
   DEFAULT_THRESHOLDS,
+  eyeGaze,
   faceBox,
   headPose,
   mouthActivity,
@@ -186,6 +187,57 @@ test("tracker.debug 暴露判据依据（M4）", () => {
   assert.equal(none.face, false);
   assert.deepEqual(none.reasons, ["no_face"]);
   assert.equal(none.quality, "unavailable");
+});
+
+test("eyeGaze：虹膜居中≈0，整体偏移给出方向，缺虹膜返回 null", () => {
+  // 把虹膜放到两眼框中心
+  const base = centeredFace({
+    468: { x: 0.42, y: 0.45 }, // 左眼框中心 (0.38+0.46)/2
+    473: { x: 0.58, y: 0.45 }, // 右眼框中心 (0.54+0.62)/2
+    159: { x: 0.42, y: 0.43 },
+    145: { x: 0.42, y: 0.47 },
+    386: { x: 0.58, y: 0.43 },
+    374: { x: 0.58, y: 0.47 },
+  });
+  const centered = eyeGaze(base);
+  assert.ok(Math.abs(centered.gazeX) < 0.05, `centered gazeX=${centered.gazeX}`);
+
+  const shifted = eyeGaze({ ...base, 468: { x: 0.44, y: 0.45 }, 473: { x: 0.6, y: 0.45 } });
+  assert.ok(shifted.gazeX > 0.2, `shifted gazeX=${shifted.gazeX}`);
+
+  const noIris = centeredFace();
+  noIris[468] = undefined;
+  assert.equal(eyeGaze(noIris), null);
+});
+
+test("tracker.debug 给出视线代理与滑窗口统计（M3/M5）", () => {
+  const tracker = createSignalTracker({ thresholds: { windowMs: 300 } });
+  const base = centeredFace({
+    468: { x: 0.42, y: 0.45 },
+    473: { x: 0.58, y: 0.45 },
+    159: { x: 0.42, y: 0.43 },
+    145: { x: 0.42, y: 0.47 },
+    386: { x: 0.58, y: 0.43 },
+    374: { x: 0.58, y: 0.47 },
+  });
+
+  tracker.push({ t_ms: 0, landmarks: base, blendshapes: blend([["jawOpen", 0.5]]), brightness: 130 });
+  const first = tracker.debug();
+  assert.equal(first.lookingAtCamera, true);
+  assert.ok(Math.abs(first.gazeX) < 0.05);
+  assert.equal(first.window.frames, 1);
+  assert.equal(first.window.activeRatio, 1);
+
+  // 静默帧进窗口后 activeRatio 下降
+  tracker.push({ t_ms: 100, landmarks: base, blendshapes: blend([["jawOpen", 0.0]]), brightness: 130 });
+  const second = tracker.debug();
+  assert.equal(second.window.frames, 2);
+  assert.ok(second.window.activeRatio < 1);
+
+  // 超过窗口长度的旧帧被丢弃
+  tracker.push({ t_ms: 1000, landmarks: base, blendshapes: blend([["jawOpen", 0.0]]), brightness: 130 });
+  const third = tracker.debug();
+  assert.equal(third.window.frames, 1, JSON.stringify(third.window));
 });
 
 test("tracker.pushModelResult 强制 model_version 与非空 labels", () => {

@@ -118,12 +118,35 @@ const vision = attachVision({
 vision.lastDebug;
 ```
 
-字段：`{ t_ms, face, raw, smoothed, mouthActive, mouthAbove, yaw, headTurned, quality, reasons, brightness, faceRatio }`
+字段：`{ t_ms, face, raw, smoothed, mouthActive, mouthAbove, yaw, headTurned, quality, reasons, brightness, faceRatio, centerX, gazeX, gazeY, lookingAtCamera, window }`
 
 - `reasons` 是命中的具体原因：`no_landmarks` / `no_face` / `face_too_small` / `too_dark` / `turned_away`；
+- `gazeX/gazeY`（M3）是虹膜相对眼框的偏移代理（-1..1，**不是真实视点**），`lookingAtCamera` 表示眼睛大致对着镜头；
+- `window`（M5）是最近 600 ms 的滑动窗口：`{ms, frames, mean, activeRatio}`，用来解释“用户还在续说”；
 - 演示时可以直接念：“这一帧判成 low，是因为 `too_dark` 且 `faceRatio=0.011`”。
 
 对照基线 §6.1「调试面板显示命中的具体依据」，这条正好补上。
+
+## 3.2.1 加载期校准（M2，页面开场时用）
+
+`onCalibration` 在进入页面后约 1.5 s 回调一次，给你**开场前的画面结论**：
+
+```js
+attachVision({
+  video, send, sessionId,
+  options: {
+    calibrateMs: 1500,
+    onCalibration: (c) => {
+      // c.verdict: "good" | "low" | "unavailable"
+      // c.guidance: { distance, lighting, lookAt, headPose, gaze, initialGaze, engageFromFirstTurn }
+      setInitialGaze(c.guidance.initialGaze);          // 角色开场看左/中/右
+      if (!c.guidance.engageFromFirstTurn) fallbackToAudioOnly();
+    },
+  },
+});
+```
+
+对应基线 §2 的“相机约 1–2 秒可用画面中的人脸可见性、取景、侧脸和光照”，以及 §10 演示脚本第 1 步的“用已获权限的摄像头校准”。
 
 ## 3.3 固定时间轴（给陈尧武：没有摄像头也能联调）
 

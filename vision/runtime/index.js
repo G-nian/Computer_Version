@@ -44,6 +44,9 @@ export const DEFAULT_OPTIONS = {
   thresholds: undefined,
   /** 会话时钟。页面应传入与会话同源的时钟，保证与 input.audio 的 t_ms 可比 */
   now: () => performance.now(),
+  /** false（默认）：t_ms = now()，即页面单调时钟，与页面自己发的事件同源；
+   *  true：t_ms 从 startVision 起算。陈跃权的页面用 performance.now()，所以用默认值即可对齐。 */
+  relativeTime: false,
   /** Worker 自身报错时的回调（例如模型加载失败） */
   onError: null,
   /** 加载阶段回调 (name, ms, totalMs)，用于定位"加载很久"到底卡在哪一步 */
@@ -65,7 +68,9 @@ export async function startVision(videoElement, onObservation, options = {}) {
   if (typeof onObservation !== "function") throw new Error("startVision: onObservation 必须是函数");
 
   const config = { ...DEFAULT_OPTIONS, ...options };
-  const t0 = config.now();
+  // 基线要求 t_ms 用"本页初始化后的单调时钟"。默认直接用 performance.now()，
+  // 与页面自己发的事件（如 cameraUnavailable）同源；relativeTime=true 才改成从观察开始计时。
+  const t0 = config.relativeTime ? config.now() : 0;
   const clock = () => config.now() - t0;
 
   return config.useWorker

@@ -15,6 +15,7 @@ wangjie/
     environment.md     本机环境记录：3.11.11 基线、实测帧率与冷启动、参数冻结值、踩过的坑
     handoff-chenyuequan.md  交接单：startVision 挂载、四类样例帧、五个坑、验收 5 条
     collection-plan.md      24 段对照采集方案：分组、台词脚本、标注与打点、指标与交付物
+    integration-audit.md    上下游接口对齐审计（2026-11-29，对照 main@01549a39）
 ```
 
 代码侧（`vision/`）：

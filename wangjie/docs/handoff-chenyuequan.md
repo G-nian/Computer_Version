@@ -56,37 +56,46 @@ startVision(videoElement, onObservation, options?) -> Promise<stop>
 | `onStage` | `null` | 加载阶段耗时，排查“加载很久”用 |
 | `onError` | `null` | 运行时错误字符串 |
 
-## 3. 挂载（最小可用片段）
+## 3. 挂载（你的页面已经写好了，只差传一个适配器）
+
+我在 `web/avatar-preview/devices.mjs` 里看到你已经按契约预留了接口：
 
 ```js
-import { attachVision } from "/vision/runtime/attach.js";
-
-// ① 页面自己开摄像头
-const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 } } });
-const video = document.querySelector("#cam");
-video.srcObject = stream;
-await video.play();
-
-// ② 一行接入：内部会补 v/type/session_id、维护连续 seq、按会话时钟给 t_ms
-const vision = attachVision({
-  video,
-  send,                                  // 你的传输层发送函数，返回 false 表示已断线
-  sessionId,
-  now: () => sessionNow(),               // 与 input.audio 同源的会话时钟（基线 §5.1）
-  options: { useWorker: true, delegate: "GPU", fps: 12 },
-});
-await vision.start();
-
-// ③ 页面 dispose 时（顺序别反）
-vision.dispose();                            // 只停观察
-player?.dispose?.();                         // 王皓的播放器
-stream.getTracks().forEach((t) => t.stop()); // 轨道由页面释放
+const canObserve = bootstrap.features.vision && Boolean(startVision) && Boolean(navigator.mediaDevices);
+...
+const stop = await startVision(video, observe);   // video 你自己开、自己 play
+function observe(event) {
+  if (event.event === "unavailable" && unavailable) return;
+  if (session.emit("vision.event", { ...event, seq: visionSeq++ })) { ... }
+}
 ```
 
-`attachVision` 还提供：`vision.restore(seq)`（重连延续序号）、`vision.seq`、`vision.delivered`、
-`vision.lastError`，以及 `countsAsUsable(observation)`——你的调试面板可以直接用它显示“这条算不算数”。
+所以 `preview.mjs` 里只要多传一个适配器（**3 行**），摄像头勾选框就会出现：
 
-⚠️ 不要在 `attachVision` 之前把 `video` 从 DOM 移除；Worker 模式不依赖 `<video>` 上屏，但仍需它持续解码。
+```js
+return mount(data, send, {
+  startCapture,
+  startVision: async (video, onObservation) => {
+    const { startVision } = await import("/vision/runtime/index.js");
+    return startVision(video, onObservation);
+  },
+  onEvent(event, result) { ... },
+});
+```
+
+约定要点：
+
+- 你的页面自己补 `v/type/session_id/seq`，我只产 `{t_ms, event, quality, confidence}`（`model_result` 另带 `labels/model_version`）；
+- 你的页面自己开摄像头、自己释放轨道；`stop()` 只停观察；
+- `t_ms` 我默认用 `performance.now()`，与你 `cameraUnavailable()` 里的一致；
+- `unavailable` 的去重由你负责（你已经写了 `unavailable` 标志），我不会重复刷。
+
+> ⚠️ **不要**在这种页面里用 `vision/runtime/attach.js`。那是给"自己还没有传输层"的页面（demo / timeline）用的，
+> 它会自己补 `seq` 和协议头，在你这里会变成重复 seq。
+
+如果你要一个不依赖 `devices.mjs` 的最小示例，`vision/runtime/demo.html` 里有完整的开摄像头 + 观察 + 卸载流程。
+
+`attachVision` 仍提供 `countsAsUsable(observation)` 这类纯函数，可以放心用于调试面板显示“这条算不算数”。
 
 ## 3.1 transport 的隐形门槛（比契约更严，务必对齐）
 

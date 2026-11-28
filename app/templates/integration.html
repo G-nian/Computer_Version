@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>普绪喀的回信 · 文字联调</title>
+  <style>
+    body { background: #f5f2eb; color: #222d27; font: 1rem/1.6 system-ui, sans-serif; }
+    main { margin: 3rem auto; max-width: 42rem; padding: 0 1rem; }
+    #messages { background: #fffdf8; border: 1px solid #b9c1b7; padding: 1rem 2rem; min-height: 8rem; }
+    form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+    input { flex: 1 1 14rem; }
+    input, button { font: inherit; padding: .35rem .65rem; }
+  </style>
+  <script type="module" src="{{ url_for('static', filename='integration.js') }}"></script>
+</head>
+<body>
+  <main>
+    <h1>普绪喀的回信 · 文字联调</h1>
+    <p id="status" role="status">正在连接</p>
+    <ol id="messages" role="log" aria-label="对话"></ol>
+    <form id="chat">
+      <label for="text">你的消息</label>
+      <input id="text" required maxlength="2000" autocomplete="off">
+      <button id="submit" type="submit" disabled>发送</button>
+      <button id="cancel" type="button" disabled>打断</button>
+      <button id="reconnect" type="button" hidden>重新连接</button>
+    </form>
+  </main>
+</body>
+</html>

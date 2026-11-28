@@ -1,4 +1,6 @@
 from contextlib import contextmanager
+from base64 import b64decode, b64encode
+from functools import partial
 import json
 from threading import Event, Thread
 
@@ -8,8 +10,10 @@ from werkzeug.serving import make_server
 from werkzeug.test import EnvironBuilder
 
 from app import create_app
+from app.media import Media
 from conversation import service
 from tools.replay_contract import CONTRACTS, validate_message
+from voice.asr import FixtureBackend, Utterance, open_stream
 
 
 CATALOG = json.loads((CONTRACTS / "events.v1.json").read_text(encoding="utf-8"))
@@ -23,11 +27,19 @@ class LocalWebSocket(Client):
 
 
 @pytest.fixture
-def app(tmp_path):
+def media():
+    return Media()
+
+
+@pytest.fixture
+def app(tmp_path, media):
     app = create_app({
         "TESTING": True,
         "SECRET_KEY": "integration-test",
         "MEMORY_DB": tmp_path / "memory.sqlite",
+        "AVATAR_ROOT": tmp_path,
+        "DIALOGUE_PROVIDER": False,
+        "MEDIA": media,
     })
     yield app
     app.extensions["psyche_memory"].close()
@@ -74,7 +86,7 @@ def send(ws, sid, kind, **fields):
 
 
 def receive(ws, sid, kind):
-    raw = ws.receive(timeout=3)
+    raw = ws.receive(timeout=5)
     assert raw is not None, f"Timed out waiting for {kind}"
     message = json.loads(raw)
     validate_message("server", message, CATALOG)
@@ -111,6 +123,27 @@ def test_bootstrap_identity_and_handshake_checks(app):
     assert app.test_client().open(request).status_code == 401
 
 
+def test_avatar_routes_share_the_session_cookie(app, tmp_path):
+    files = {
+        "web/avatar-preview/index.html": "<title>数字人</title>",
+        "assets/avatar/manifest.json": "{}",
+        "assets/scene/manifest.json": "{}",
+    }
+    for relative, text in files.items():
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    client = app.test_client()
+    response = client.get("/", follow_redirects=True)
+    assert response.status_code == 200
+    assert response.request.path == "/web/avatar-preview/index.html"
+    assert "数字人" in response.text
+    assert bootstrap(client)
+    assert client.get("/assets/avatar/manifest.json").json == {}
+    assert client.get("/contracts/events.v1.json").json["version"] == 1
+    assert client.get("/integration").status_code == 200
+
+
 def test_text_receipt_duplicate_and_reconnect(app, origin):
     client = app.test_client()
     client.get("/")
@@ -131,6 +164,7 @@ def test_text_receipt_duplicate_and_reconnect(app, origin):
         assert receive(first, sid, "transcript")["is_final"]
         entered = receive(first, sid, "turn.state")
         assert entered["input_id"] == "text-1"
+        assert receive(first, sid, "scene.set")["scene_id"] == "practice"
         reply = receive(first, sid, "reply.text")
         assert reply["turn_id"] == entered["turn_id"]
 
@@ -227,3 +261,90 @@ def test_memory_http_lifecycle_and_isolation(app):
     deleted = a.delete(item, headers=origin)
     assert deleted.status_code == 204 and not deleted.data
     assert a.get("/api/memories").json == {"items": []}
+
+
+def test_voice_interrupt_and_text_fallback(app, origin, media):
+    media.open_asr = partial(
+        open_stream, backend=FixtureBackend([Utterance(("我想说",), "我想说一件事。")],
+                                           partial_every_blocks=1),
+        vad_threshold=0, min_speech_ms=20, pre_roll_ms=20, max_segment_ms=40,
+    )
+    called = []
+
+    def synthesize(text, style, cancelled, *, speech_rate):
+        called.append((text, style, speech_rate))
+        if text != "你好。":
+            raise TimeoutError()
+        yield b"\x01\x00\x02\x00", 24000
+
+    media.synthesize = synthesize
+    client = app.test_client()
+    client.get("/")
+    sid = bootstrap(client)
+    with connect(client, origin) as ws:
+        send(ws, sid, "session.ready", audio_output=True)
+        greeting = receive(ws, sid, "turn.state")
+        first = receive(ws, sid, "reply.text")
+        second = receive(ws, sid, "reply.text")
+        chunks = [receive(ws, sid, "reply.audio"), receive(ws, sid, "reply.audio")]
+        assert [c["seq"] for c in chunks] == [0, 1]
+        assert [c["is_last"] for c in chunks] == [False, True]
+        assert b"".join(b64decode(c["data"]) for c in chunks) == b"\x01\x00\x02\x00"
+        failed = receive(ws, sid, "session.error")
+        assert failed["code"] == "TTS_UNAVAILABLE"
+        assert failed["sentence_id"] == second["sentence_id"]
+        send(ws, sid, "reply.playback", turn_id=first["turn_id"],
+             sentence_id=first["sentence_id"], state="started", t_ms=10)
+        assert receive(ws, sid, "turn.state")["state"] == "speaking"
+        shown(ws, sid, second)
+        send(ws, sid, "input.audio", seq=0, t_ms=0, sample_rate=16000,
+             codec="pcm_s16le", data="AAA=")
+        # The ASR requires real 20 ms frames. A gap resets the old short segment.
+        silence = b64encode(bytes(640)).decode("ascii")
+        send(ws, sid, "input.audio", seq=3, t_ms=60, sample_rate=16000,
+             codec="pcm_s16le", data=silence)
+        assert receive(ws, sid, "session.error")["code"] == "AUDIO_GAP"
+        partial_text = receive(ws, sid, "transcript")
+        assert not partial_text["is_final"]
+        assert receive(ws, sid, "turn.cancel")["turn_id"] == greeting["turn_id"]
+        assert receive(ws, sid, "turn.state")["state"] == "interrupted"
+        send(ws, sid, "input.audio", seq=4, t_ms=80, sample_rate=16000,
+             codec="pcm_s16le", data=silence)
+        send(ws, sid, "input.audio", seq=5, t_ms=100, sample_rate=16000,
+             codec="pcm_s16le", data=silence)
+        final = receive(ws, sid, "transcript")
+        assert final["is_final"] and final["input_id"] == partial_text["input_id"]
+        assert receive(ws, sid, "turn.state")["reason"] == "voice_input"
+    assert called[0] == ("你好。", "neutral", 1.0)
+
+
+def test_chat_memory_and_vision(app, origin):
+    a, b = app.test_client(), app.test_client()
+    a.get("/")
+    b.get("/")
+    sid = bootstrap(a)
+    with connect(a, origin) as ws:
+        ready(ws, sid)
+        receive(ws, sid, "turn.state")
+        for _ in range(2):
+            shown(ws, sid, receive(ws, sid, "reply.text"))
+        receive(ws, sid, "turn.state")
+        send(ws, sid, "vision.event", seq=0, t_ms=0, event="mouth_motion",
+             quality="good", confidence=0.8)
+        text = "记住语速慢一点，别记今天失眠。"
+        send(ws, sid, "input.text", input_id="text-1", text=text)
+        receive(ws, sid, "transcript")
+        assert receive(ws, sid, "turn.state")["expression"] == "attentive"
+        memory = receive(ws, sid, "memory.saved")
+        shown(ws, sid, receive(ws, sid, "reply.text"))
+        receive(ws, sid, "turn.state")
+        send(ws, sid, "vision.event", seq=1, t_ms=100, event="unavailable",
+             quality="unavailable", confidence=0)
+        send(ws, sid, "input.text", input_id="text-2", text="你好")
+        receive(ws, sid, "transcript")
+        assert "expression" not in receive(ws, sid, "turn.state")
+    assert a.get("/api/memories").json["items"] == [{
+        "memory_id": memory["memory_id"], "kind": "preference",
+        "text": "语速慢一点", "revision": 1,
+    }]
+    assert b.get("/api/memories").json == {"items": []}

@@ -1,4 +1,4 @@
-# Flask 文字联调
+# Flask 集成与验收
 
 在仓库根目录用项目虚拟环境启动。
 
@@ -7,15 +7,31 @@ python -m pip install -r requirements.txt
 python -X utf8 -m app
 ```
 
-打开 [本机联调页](http://127.0.0.1:8421/)。看到普绪喀开场后，输入「今天想练一下开场」可收到项目内置规则回复。用两个独立的浏览器配置打开页面可以建立两个匿名测试身份。刷新会建立新的页面会话，浏览器原来的身份仍有效。
+打开 [本机联调页](http://127.0.0.1:8421/)。看到普绪喀开场后，输入「今天想练一下开场」可收到内置审核回复。用普通和无痕浏览器窗口建立两套测试身份。刷新会建立新的页面会话，浏览器原来的身份仍有效。
 
-网页先取得签名 Cookie，再携同页的 `X-Page-ID` 调用 `GET /api/session/bootstrap`。连接 `/ws/session` 后送 `session.ready`，将 `audio_output` 设置为 `false`。同页重连沿用逻辑会话并跳过开场。完成文字展示后发 `reply.playback` 的 `shown` 回执。使用同一 `input_id` 重发相同文字会收到最终转写回执，重复的回复会被抑制。
+网页先取得签名 Cookie，再携同页的 `X-Page-ID` 调用 `GET /api/session/bootstrap`。连接 `/ws/session` 后送 `session.ready`，按实际播放能力设置 `audio_output`。同页重连沿用逻辑会话并跳过开场。完成文字展示后发 `shown`，播完后发 `ended`。使用同一 `input_id` 重发相同文字会收到最终转写回执，重复的回复会被抑制。
 
-默认在 Flask 的 `instance/` 保存会话签名密钥和 SQLite 文件。可用环境变量 `PSYCHE_SECRET_KEY` 与 `PSYCHE_MEMORY_DB` 指定其值或路径。此入口供单进程本机联调。记忆 HTTP 路由接入现有 SQLite 模块，聊天中的记忆草稿与直接保存留待下一轮接线。
+默认在 Flask 的 `instance/` 保存会话签名密钥和 SQLite 文件。可用环境变量 `PSYCHE_SECRET_KEY` 与 `PSYCHE_MEMORY_DB` 指定其值或路径。此入口供单进程本机联调。
 
-此阶段使用内置规则回复与文字回执。正式数字人页面、模型服务、ASR/TTS、视觉输入和展示机声画验收仍待接入。
+## 模块开关
+
+| 能力 | 启用和验证 |
+| --- | --- |
+| 数字人页面 | 根路由自动进入数字人。要测试另一版页面与素材，可将 `PSYCHE_AVATAR_ROOT` 指到含有 `web/avatar-preview` 和 `assets` 的检出目录。`/integration` 始终可打开。 |
+| 对话模型 | 设置 `CONVERSATION_ENDPOINT`（完整的 `chat/completions` 地址）和 `CONVERSATION_MODEL`，按服务设置 `CONVERSATION_TOKEN`、`CONVERSATION_REVIEW_MODEL` 和单次请求 `CONVERSATION_TIMEOUT`。不配置时使用内置审核回复。 |
+| 语音识别 | PowerShell 中执行 `$env:VOICE_ASR_BACKEND = "fixture"` 可用固定转写走一轮。安装 [识别依赖](../wanghao/requirements-asr.txt) 并准备权重后切换为 `funasr`。预热失败时保留文字。 |
+| 语音合成 | 安装团队使用的 DashScope SDK，设置 `DASHSCOPE_API_KEY`、`DASHSCOPE_API_HOST` 和 `PSYCHE_TTS_VOICE`，或沿用语音模块配置的音色。先在 `/integration` 点击「开启语音」。服务按原字幕合成，超时会保留字幕。 |
+| 视觉 | Flask 消费正式 `vision.event`。短时有效的嘴部或转头观察可改变回合表情。低质量、过期或关闭相机时回默认。部署真实摄像头观察器需要王杰的前端模块。 |
+| 记忆 | 在任一联调页输入「记住语速慢一点，别记今天失眠。」只保存明确授权的语速。用「修改」「撤回」更新同一条记录。模型可提出草稿，需在页面明确确认。含多个事项或授权不明的输入不会触发直接保存。 |
+
+## 回归与展示验收
 
 ```powershell
 python -X utf8 tools/replay_contract.py
-python -X utf8 -m pytest -q tests/integration
+python -X utf8 -m pytest -q tests wanghao/tests/voice
 ```
+
+1. 在展示机记录 Git 提交、浏览器版本、麦克风/扬声器、实际模型及素材版本。固定录入脚本和设备，用另一浏览器身份复盘隔离。
+2. 走三次「开场 → 说话 → 角色回复 → 插话 → 保存 → 刷新 → 撤回」。断开网络一次，检查连接恢复、旧回合取消和未确认文字。
+3. 实测至少 20 次正常接话和 20 次有效打断。使用同一页面的单调时钟，记录结束发言到首音、插话开始到停声、停声到闭口。记录每项的样本数、中位数、P95 及失败数。合成与相机失败时验证文字仍可使用。
+4. 用 [验收标准](demo-development-baseline.md#8-demo-验收标准) 记录通过版本，切回上一次通过版本复测失败项。将实测环境、模型版本和冻结提交补到 [模型与验收记录](model-lock.md)。

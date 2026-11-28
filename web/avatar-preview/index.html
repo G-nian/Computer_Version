@@ -50,6 +50,17 @@
           <label><input id="scene-lock" type="checkbox"> 锁定场景</label>
         </div>
         <p id="device-status" class="hint" role="status"></p>
+        <section id="memory-manager" aria-labelledby="memory-title" hidden>
+          <h3 id="memory-title">已保存的记忆</h3>
+          <p id="memory-status" class="hint" role="status"></p>
+          <ul id="memories"></ul>
+          <form id="draft" hidden>
+            <label for="draft-text">待确认的记忆</label>
+            <input id="draft-text" maxlength="300" required>
+            <button type="submit">确认保存</button>
+            <button id="discard" type="button">丢弃</button>
+          </form>
+        </section>
         <p id="transcript" class="hint" aria-live="polite" hidden></p>
         <video id="observation-video" muted playsinline hidden></video>
         <details class="session-details">

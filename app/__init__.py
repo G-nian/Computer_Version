@@ -1,4 +1,4 @@
-"""Flask 文字联调入口。"""
+"""普绪喀联调应用。"""
 
 import json
 import os
@@ -6,14 +6,19 @@ from pathlib import Path
 from secrets import token_hex
 from uuid import uuid4
 
-from flask import Flask, jsonify, render_template, request, session
+from flask import Flask, jsonify, redirect, render_template, request, send_from_directory, session
 from flask_sock import Sock
 
 from conversation import service
 from conversation.memory import DomainError, MemoryStore, digest, invalid
+from conversation.provider import ChatProvider
 from tools.replay_contract import CONTRACTS
 
+from .media import Media
 from .transport import SessionRegistry, serve
+
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def create_app(config=None):
@@ -24,6 +29,7 @@ def create_app(config=None):
         SOCK_SERVER_OPTIONS={"ping_interval": 25, "max_message_size": 16_384},
         MAX_CONTENT_LENGTH=16_384,
         MEMORY_DB=os.environ.get("PSYCHE_MEMORY_DB"),
+        AVATAR_ROOT=os.environ.get("PSYCHE_AVATAR_ROOT") or ROOT,
     )
     app.config.update(config or {})
     instance = Path(app.instance_path)
@@ -40,11 +46,21 @@ def create_app(config=None):
         if not app.secret_key:
             raise RuntimeError("会话签名密钥文件为空。")
 
+    provider = app.config.get("DIALOGUE_PROVIDER")
+    if provider is None and os.environ.get("CONVERSATION_ENDPOINT") and os.environ.get("CONVERSATION_MODEL"):
+        provider = ChatProvider.from_environment()
     store = MemoryStore(app.config["MEMORY_DB"] or instance / "conversation.sqlite")
-    service.configure(store=store)
+    service.configure(store=store, **(
+        {"generator": provider.generate, "reviewer": provider.review} if provider else {}
+    ))
     app.extensions["psyche_memory"] = store
     registry = SessionRegistry()
+    media = app.config.get("MEDIA") or Media.from_environment(app.logger)
+    vision_enabled = bool(app.config.get("VISION_ENABLED", True))
     catalog = json.loads((CONTRACTS / "events.v1.json").read_text(encoding="utf-8"))
+    avatar_root = Path(app.config["AVATAR_ROOT"]).resolve()
+    avatar_page = avatar_root / "web" / "avatar-preview"
+    avatar_assets = avatar_root / "assets"
 
     @app.after_request
     def no_store(response):
@@ -72,11 +88,45 @@ def create_app(config=None):
             raise DomainError(401, "UNAUTHENTICATED", "请先打开联调页面。")
         return user_id
 
-    @app.get("/")
-    def index():
+    def ensure_user():
         if "user_id" not in session:
             session["user_id"] = uuid4().hex
+
+    @app.get("/")
+    def index():
+        ensure_user()
+        if ((avatar_page / "index.html").is_file()
+                and (avatar_assets / "avatar" / "manifest.json").is_file()
+                and (avatar_assets / "scene" / "manifest.json").is_file()):
+            return redirect("/web/avatar-preview/index.html?live=1")
         return render_template("integration.html")
+
+    @app.get("/integration")
+    def integration():
+        ensure_user()
+        return render_template("integration.html")
+
+    @app.get("/web/avatar-preview/<path:name>")
+    def avatar(name):
+        if name == "index.html":
+            ensure_user()
+        return send_from_directory(avatar_page, name)
+
+    @app.get("/assets/avatar/<path:name>")
+    def avatar_asset(name):
+        return send_from_directory(avatar_assets / "avatar", name)
+
+    @app.get("/assets/scene/<path:name>")
+    def scene_asset(name):
+        return send_from_directory(avatar_assets / "scene", name)
+
+    @app.get("/contracts/<any(events.v1.json,examples.v1.json):name>")
+    def contract_asset(name):
+        return send_from_directory(CONTRACTS, name)
+
+    @app.get("/wanghao/web/audio/<path:name>")
+    def browser_audio(name):
+        return send_from_directory(ROOT / "wanghao" / "web" / "audio", name)
 
     @app.get("/health")
     def health():
@@ -92,7 +142,8 @@ def create_app(config=None):
         return {
             "v": 1, "session_id": logical.id, "ws_path": "/ws/session",
             "scene_id": "default", "voice_style": "neutral",
-            "features": {"asr": False, "tts": False, "vision": False, "memory": True},
+            "features": {"asr": media.open_asr is not None, "tts": media.synthesize is not None,
+                         "vision": vision_enabled, "memory": True},
         }
 
     @app.get("/api/memories")
@@ -139,6 +190,6 @@ def create_app(config=None):
 
     @Sock(app).route("/ws/session")
     def websocket(ws):
-        serve(ws, current_user(), registry, catalog, app.logger)
+        serve(ws, current_user(), registry, catalog, app.logger, media, vision_enabled)
 
     return app

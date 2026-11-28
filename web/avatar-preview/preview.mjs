@@ -275,7 +275,10 @@ export function mount(bootstrap, send, adapters = {}) {
       if (next.connected) devices.ready();
       render();
     },
-    onEvent: (event, result) => livePanel.event("收", event, result),
+    onEvent(event, result) {
+      livePanel.event("收", event, result);
+      adapters.onEvent?.(event, result);
+    },
     onTiming: (mark) => livePanel.timing(mark),
   });
   devices = bindDevices(bootstrap, liveSession, adapters);
@@ -398,8 +401,29 @@ async function initialize() {
   await loadAssets();
   render();
   if (liveMode) {
+    let memoryView;
+    const startCapture = async (options) => {
+      const audio = await import("/wanghao/web/audio/index.js");
+      return audio.startCapture(options);
+    };
     connection = createConnection({
-      catalog, mount,
+      catalog,
+      mount(data, send) {
+        if (data.features.memory) {
+          memoryView ??= import("/static/memories.js")
+            .then(({bindMemories}) => bindMemories(document.querySelector("#memory-manager")))
+            .catch(() => null);
+          memoryView.then((view) => view?.refresh());
+        }
+        return mount(data, send, {
+          startCapture,
+          onEvent(event, result) {
+            if (result === "handle" && event.type.startsWith("memory.")) {
+              memoryView?.then((view) => view?.apply(event));
+            }
+          },
+        });
+      },
       onStatus: (state, message) => livePanel.connection(state, message),
       onSend: (event) => livePanel.event("发", event),
       onUnconfirmed: (texts) => livePanel.recoverDraft(texts),

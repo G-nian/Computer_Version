@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>普绪喀的回信 · 文字联调</title>
+  <title>普绪喀的回信 · 联调</title>
   <style>
     body { background: #f5f2eb; color: #222d27; font: 1rem/1.6 system-ui, sans-serif; }
     main { margin: 3rem auto; max-width: 42rem; padding: 0 1rem; }
@@ -16,7 +16,7 @@
 </head>
 <body>
   <main>
-    <h1>普绪喀的回信 · 文字联调</h1>
+    <h1>普绪喀的回信 · 联调</h1>
     <p id="status" role="status">正在连接</p>
     <ol id="messages" role="log" aria-label="对话"></ol>
     <form id="chat">
@@ -25,7 +25,20 @@
       <button id="submit" type="submit" disabled>发送</button>
       <button id="cancel" type="button" disabled>打断</button>
       <button id="reconnect" type="button" hidden>重新连接</button>
+      <button id="microphone" type="button" hidden>开启麦克风</button>
+      <button id="voice" type="button" hidden>开启语音</button>
     </form>
+    <section id="memory-manager" aria-labelledby="memory-title" hidden>
+      <h2 id="memory-title">已保存的记忆</h2>
+      <p id="memory-status" role="status"></p>
+      <ul id="memories"></ul>
+      <form id="draft" hidden>
+        <label for="draft-text">待确认的记忆</label>
+        <input id="draft-text" maxlength="300" required>
+        <button type="submit">确认保存</button>
+        <button id="discard" type="button">丢弃</button>
+      </form>
+    </section>
   </main>
 </body>
 </html>

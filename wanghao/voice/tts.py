@@ -19,6 +19,7 @@ from __future__ import annotations
 import queue
 import threading
 from pathlib import Path
+from time import monotonic
 from typing import Callable, Iterator
 
 STATE = Path.home() / ".cache" / "voice-cloud" / "voices.json"
@@ -101,10 +102,8 @@ def synthesize(
 
     key, host = load_creds(creds)
     dashscope.api_key = key
-    dashscope.base_websocket_api_url = f"wss://{host}/api-ws/v1/inference"
 
-    chunks: queue.Queue[bytes | None] = queue.Queue()
-    errors: list[BaseException] = []
+    chunks: queue.Queue[bytes | Exception | None] = queue.Queue()
 
     class _Cb:
         def on_open(self) -> None:  # noqa: D401
@@ -117,8 +116,10 @@ def synthesize(
             chunks.put(None)
 
         def on_error(self, message) -> None:  # noqa: ANN001
-            errors.append(RuntimeError(str(message)))
-            chunks.put(None)
+            chunks.put(RuntimeError("CosyVoice 合成失败。"))
+
+        def on_event(self, message) -> None:  # noqa: ANN001
+            pass
 
         def on_close(self) -> None:
             pass
@@ -131,33 +132,47 @@ def synthesize(
         # 0.5–2.0 是 CosyVoice 的合法区间；变速在服务端做，音高不变，
         # 比在浏览器里改 playbackRate 好（后者会把音色一起拖低）。
         kw["speech_rate"] = max(0.5, min(2.0, speech_rate))
-    synth = SpeechSynthesizer(model=model, voice=voice or voice_id(), **kw)
+    synth = SpeechSynthesizer(model=model, voice=voice or voice_id(),
+                              url=f"wss://{host}/api-ws/v1/inference", **kw)
 
-    writer = threading.Thread(target=lambda: synth.streaming_call(text), daemon=True)
+    def write():
+        try:
+            synth.streaming_call(text)
+            synth.streaming_complete(int((first_packet_timeout_s + timeout_s + 20) * 1000))
+        except Exception as exc:
+            chunks.put(exc)
+
+    writer = threading.Thread(target=write, daemon=True)
     writer.start()
 
     got_first = False
+    deadline = monotonic() + first_packet_timeout_s
     try:
-        while True:
+        while not (cancelled and cancelled()):
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError("TTS 音频流超时" if got_first else "TTS 首包超时")
             try:
-                data = chunks.get(timeout=first_packet_timeout_s if not got_first else timeout_s)
+                data = chunks.get(timeout=min(remaining, 0.05))
             except queue.Empty:
-                if not got_first:
-                    raise TimeoutError("TTS 首包超时") from None
-                break
+                continue
             if data is None:
-                break
+                return
+            if isinstance(data, Exception):
+                raise data
             if cancelled and cancelled():
-                break
+                return
             got_first = True
+            deadline = monotonic() + timeout_s
             yield data, SAMPLE_RATE
     finally:
         try:
-            synth.streaming_complete()
+            if cancelled and cancelled():
+                synth.streaming_cancel(150)
         except Exception:
             pass
-        if errors and not got_first:
-            raise errors[0]
+        finally:
+            synth.close()
 
 
 def synthesize_text(text: str, voice_style: str = "neutral", **kw) -> bytes:

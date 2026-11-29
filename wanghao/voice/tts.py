@@ -69,6 +69,22 @@ def voice_id(key: str = "B") -> str:
     raise KeyError(f"voices.json 里没有 {key}；现有 {list(state)}")
 
 
+# 界面上可选的人设：id → (展示名, voices.json 里的键)。三个都是 v3.5-plus 复刻，
+# 与 assets/voice/final 里的成品同一批音色。live_server 也读这张表。
+VOICES = {"B": ("红红", "p35B"), "01": ("小卡", "p351"), "13": ("小U", "v35p13")}
+
+
+def voices() -> tuple[dict[str, str], ...]:
+    """本机可用的音色清单：[{"id", "name", "voice"}]，voices.json 缺项的不列。"""
+    catalog = []
+    for name, (label, key) in VOICES.items():
+        try:
+            catalog.append({"id": name, "name": label, "voice": voice_id(key)})
+        except (OSError, ValueError, KeyError):
+            continue
+    return tuple(catalog)
+
+
 def _instruction(voice_style: str, extra: str = "") -> str:
     bit = STYLE_PROMPT.get(voice_style, "")
     if extra:

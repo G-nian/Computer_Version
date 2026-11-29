@@ -142,6 +142,7 @@ def create_app(config=None):
         return {
             "v": 1, "session_id": logical.id, "ws_path": "/ws/session",
             "scene_id": "default", "voice_style": "neutral",
+            "voice": logical.voice or media.default_voice, "voices": list(media.voices),
             "features": {"asr": media.open_asr is not None, "tts": media.synthesize is not None,
                          "vision": vision_enabled, "memory": True},
         }

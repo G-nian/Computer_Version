@@ -660,5 +660,32 @@
         }
       }
     ]
+  },
+  {
+    "id": "voice-switch",
+    "title": "会话中换音色：重发 ready 携带可选 voice 字段",
+    "frames": [
+      {
+        "from": "client",
+        "expect": "handle",
+        "message": {
+          "v": 1,
+          "type": "session.ready",
+          "session_id": "S1",
+          "audio_output": true
+        }
+      },
+      {
+        "from": "client",
+        "expect": "handle",
+        "message": {
+          "v": 1,
+          "type": "session.ready",
+          "session_id": "S1",
+          "audio_output": true,
+          "voice": "01"
+        }
+      }
+    ]
   }
 ]

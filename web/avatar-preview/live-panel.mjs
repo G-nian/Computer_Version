@@ -1,9 +1,11 @@
-export function createLivePanel({ submit, interrupt, reconnect, setVoice, setSceneLock }) {
+export function createLivePanel({ submit, interrupt, reconnect, setVoice, setVoiceId, setSceneLock }) {
   const input = document.querySelector("#conversation-input");
   const send = document.querySelector("#send-text");
   const stop = document.querySelector("#interrupt");
   const retry = document.querySelector("#reconnect");
   const speech = document.querySelector("#speech-output");
+  const voiceOption = document.querySelector("#voice-option");
+  const voice = document.querySelector("#voice-select");
   const lock = document.querySelector("#scene-lock");
   const status = document.querySelector("#connection-status");
   const transcript = document.querySelector("#transcript");
@@ -30,6 +32,7 @@ export function createLivePanel({ submit, interrupt, reconnect, setVoice, setSce
     speech.disabled = !tts || !online;
   });
   lock.addEventListener("change", () => setSceneLock(lock.checked));
+  voice.addEventListener("change", () => setVoiceId(voice.value));
 
   function append(data, label) {
     const line = document.createElement("li");
@@ -43,6 +46,9 @@ export function createLivePanel({ submit, interrupt, reconnect, setVoice, setSce
     setup(bootstrap) {
       tts = Boolean(bootstrap.features.tts);
       speech.checked = lock.checked = false;
+      voice.replaceChildren(...(bootstrap.voices ?? []).map(({ id, name }) => new Option(name, id)));
+      if (bootstrap.voice) voice.value = bootstrap.voice;
+      voiceOption.hidden = !tts || voice.options.length === 0;
       voiceRequest += 1;
       timings.clear();
     },
@@ -53,6 +59,7 @@ export function createLivePanel({ submit, interrupt, reconnect, setVoice, setSce
       retry.hidden = state !== "offline";
       send.disabled = !online;
       speech.disabled = !online || !tts;
+      voice.disabled = !online || !tts;
     },
     view(view, activeTurn) {
       transcript.textContent = view.transcript ? "你的输入 · " + view.transcript : "";

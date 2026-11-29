@@ -47,7 +47,7 @@ HTTP JSON 使用 UTF-8。记忆接口共享浏览器会话 Cookie，每次按当
 
 | 事件 | 发送方 → 接收方 | 公共字段以外的必填字段与用法 |
 | --- | --- | --- |
-| `session.ready` | 网页 → 服务 | `audio_output` 布尔。连接首包及播放能力改变时上报 |
+| `session.ready` | 网页 → 服务 | `audio_output` 布尔。连接首包、播放能力或音色改变时上报。可选 `voice` 为音色 id，取值来自 bootstrap 的 `voices`；未知 id 回 `session.error/INVALID_EVENT`，原音色不变 |
 | `input.text` | 网页 → 服务 | `input_id,text` 字符串。一次提交使用一个 ID，去除首尾空白后应非空 |
 | `input.audio` | 网页 → 服务 | `seq,t_ms,sample_rate,codec,data`。采集持续到用户关闭，播放时也继续收音 |
 | `vision.event` | 网页 → 服务 | `seq,t_ms,event,confidence,quality`。`event` 为 `mouth_motion/head_turn/model_result/unavailable` 之一；`quality` 为 `good/low/unavailable`，`confidence` 是 0–1 有限数值。分类字段见下文 |

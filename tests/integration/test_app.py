@@ -271,7 +271,7 @@ def test_voice_interrupt_and_text_fallback(app, origin, media):
     )
     called = []
 
-    def synthesize(text, style, cancelled, *, speech_rate):
+    def synthesize(text, style, cancelled, *, speech_rate, voice=None):
         called.append((text, style, speech_rate))
         if text != "你好。":
             raise TimeoutError()
@@ -316,6 +316,45 @@ def test_voice_interrupt_and_text_fallback(app, origin, media):
         assert final["is_final"] and final["input_id"] == partial_text["input_id"]
         assert receive(ws, sid, "turn.state")["reason"] == "voice_input"
     assert called[0] == ("你好。", "neutral", 1.0)
+
+
+def test_voice_selection(app, origin, media):
+    media.voices = ({"id": "B", "name": "红红"}, {"id": "13", "name": "小U"})
+    media.default_voice = "B"
+    media.cloud_voices = {"B": "cloud-B", "13": "cloud-13"}
+    heard = []
+
+    def synthesize(text, style, cancelled, *, speech_rate, voice=None):
+        heard.append(voice)
+        yield b"\x01\x00", 24000
+
+    media.synthesize = synthesize
+    client = app.test_client()
+    client.get("/")
+    data = client.get("/api/session/bootstrap", headers={"X-Page-ID": "page-a"}).json
+    assert data["voices"] == [{"id": "B", "name": "红红"}, {"id": "13", "name": "小U"}]
+    assert data["voice"] == "B"
+
+    sid = data["session_id"]
+    with connect(client, origin) as ws:
+        ready(ws, sid)
+        receive(ws, sid, "turn.state")
+        for _ in range(2):
+            shown(ws, sid, receive(ws, sid, "reply.text"))
+        assert receive(ws, sid, "turn.state")["state"] == "ready"
+        # 未知音色按无效事件处理，会话保持原来的音色。
+        send(ws, sid, "session.ready", audio_output=False, voice="99")
+        assert receive(ws, sid, "session.error")["code"] == "INVALID_EVENT"
+
+    sid = bootstrap(client, "page-b")
+    with connect(client, origin) as ws:
+        send(ws, sid, "session.ready", audio_output=True, voice="13")
+        receive(ws, sid, "turn.state")
+        for _ in range(2):
+            receive(ws, sid, "reply.text")
+        audio = receive(ws, sid, "reply.audio")
+        assert audio["seq"] == 0
+        assert heard[0] == "cloud-13"
 
 
 def test_chat_memory_and_vision(app, origin):

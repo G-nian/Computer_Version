@@ -68,6 +68,10 @@
         "check_in"
       ]
     },
+    "voice_id": {
+      "type": "string",
+      "minLength": 1
+    },
     "turn_state": {
       "enum": [
         "ready",
@@ -126,6 +130,9 @@
       ],
       "required": {
         "audio_output": "bool"
+      },
+      "optional": {
+        "voice": "voice_id"
       }
     },
     "input.audio": {

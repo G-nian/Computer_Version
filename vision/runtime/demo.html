@@ -372,11 +372,18 @@
           };
 
           try {
-            stopVision = await startVision(video, onObservation, {
-              ...baseOptions,
-              modelUrl: "models/face_landmarker.task",
-              wasmRoot: "models/wasm",
-            });
+            // ?cdn=1：本地资产不存在时（例如从 GitHub Pages 打开）直接走 CDN，省掉一次失败重试
+            const forceCdn = new URLSearchParams(location.search).has("cdn");
+            if (forceCdn) {
+              statusEl.textContent = "使用 CDN 资产（?cdn=1）…";
+              stopVision = await startVision(video, onObservation, baseOptions);
+            } else {
+              stopVision = await startVision(video, onObservation, {
+                ...baseOptions,
+                modelUrl: "models/face_landmarker.task",
+                wasmRoot: "models/wasm",
+              });
+            }
           } catch (localError) {
             statusEl.textContent = "本地资产加载失败，改用 CDN 重试…";
             stopVision = await startVision(video, onObservation, baseOptions);

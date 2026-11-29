@@ -80,16 +80,50 @@ usable = (frame["quality"] == "good" and frame["confidence"] >= 0.5
 
 ```powershell
 # 1) 页面（需要一个 HTTP 源，不能直接 file:// 打开）
-cd vision/runtime
-..\..\.venv\python.exe -m http.server 8421
-# 浏览器打开 http://127.0.0.1:8421/demo.html
+.\.venv\python.exe vision\tools\serve.py --port 8433
+# 浏览器打开 http://127.0.0.1:8433/vision/runtime/demo.html
 ```
 
 不接摄像头时，点「送一条有效/低质/不可用样例」也能验页面接线——这就是周六要交的“两类样例”。
 
+### 队友 clone 之后怎么开（别双击 HTML）
+
+```powershell
+git clone -b vision/wangjie-runtime https://github.com/jie-wangjie/Computer_Version.git
+cd Computer_Version
+python vision/tools/serve.py --port 8433      # 任何 Python 3.8+ 都行，serve.py 只用标准库
+# 打开 http://127.0.0.1:8433/vision/runtime/demo.html
+```
+
+Windows 也可以直接双击 `vision/tools/open-demo.bat`（没有 `.venv` 时会自动回退到系统 `python`）。
+
+| 打开方式 | 结果 |
+| --- | --- |
+| 双击 `demo.html`（`file://`） | ❌ 空白/无反应：ES 模块被 CORS 拦、`new Worker` 抛 SecurityError、wasm 无法 fetch |
+| `http://127.0.0.1:8433/vision/runtime/demo.html` | ✅ 正常 |
+
+在 GitHub 网页上点这个文件只是**看源码**，同样不能运行。要在浏览器里直接演示，见「GitHub Pages」一节。
+
 模型与 wasm 走 jsDelivr / Google Storage（版本写死在 `DEFAULT_OPTIONS`，`@mediapipe/tasks-vision@1.2.3`）。
 若演示机不能连外网，把 `wasmRoot` 指向本地目录、把 `face_landmarker.task` 放到 `vision/runtime/models/`，
 再把 `modelUrl` 改成本地路径即可。
+
+### GitHub Pages（在浏览器里直接试用）
+
+想让别人点个链接就能试（不用 clone、不用起服务），可以在自己的 fork 上开 Pages：
+
+1. 仓库 `Settings → Pages → Source: Deploy from a branch`
+2. Branch 选 `vision/wangjie-runtime`，目录 `/ (root)`
+3. 等一两分钟后访问：
+
+```
+https://<你的用户名>.github.io/Computer_Version/vision/runtime/demo.html?cdn=1
+```
+
+为什么要带 `?cdn=1`：`vision/runtime/models/` 被 `.gitignore` 排除，Pages 上没有本地模型与 wasm；
+带这个参数会**直接走 CDN**（jsDelivr + Google Storage），不带则会先尝试本地、失败后再回退（慢约 2 秒）。
+
+Pages 的限制：需要能连外网（模型走 CDN）；摄像头需要 https ✓（Pages 是 https，满足 `getUserMedia` 的安全上下文要求）。
 
 ### 本地资产（已落盘，不入库）
 

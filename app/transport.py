@@ -242,6 +242,8 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
         if logical.active is not None:
             cancel(logical.active.id, "barge_in" if reason == "voice_input" else "new_input")
         turn.ctx = logical.context(turn.id, input_id)
+        # 回复等待上限 12 秒；留 1 秒给审核后交付，重试预算按 11 秒算。
+        turn.ctx["turn_budget_s"] = 11.0
         turn.text = text
         turn.deadline = monotonic() + 12
         turn.future = registry.submit(service.respond, turn.ctx, text, turn.cancelled.is_set)
@@ -386,6 +388,10 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
             usable = (frame["quality"] == "good" and frame["confidence"] >= 0.5
                       and frame["event"] in {"mouth_motion", "head_turn"})
             logical.vision_at = monotonic() if usable else 0.0
+            if frame["event"] == "unavailable":
+                # 关掉摄像头等于撤回同意：此前缓存的判据一律丢弃，
+                # 不能因为 12 秒时间窗还没过就继续带给生成/审核模型。
+                logical.observations.clear()
             summary = {"event": frame["event"], "quality": frame["quality"],
                        "confidence": frame["confidence"], "at": monotonic()}
             # 训练侧分类器的标签（若已接入）随帧带上；缺省时只有行为判据。

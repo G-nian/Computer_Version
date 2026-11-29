@@ -1,6 +1,7 @@
 """普绪喀联调应用。"""
 
 import json
+import logging
 import os
 from pathlib import Path
 from secrets import token_hex
@@ -23,6 +24,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def create_app(config=None):
     app = Flask(__name__, instance_relative_config=True)
+    # 本机联调需要看到每轮的决策原因；默认 WARNING 会把 INFO 全部吞掉。
+    app.logger.setLevel(logging.INFO)
     app.config.from_mapping(
         SECRET_KEY=os.environ.get("PSYCHE_SECRET_KEY"),
         SESSION_COOKIE_SAMESITE="Lax",
@@ -49,8 +52,10 @@ def create_app(config=None):
     provider = app.config.get("DIALOGUE_PROVIDER")
     if provider is None and os.environ.get("CONVERSATION_ENDPOINT") and os.environ.get("CONVERSATION_MODEL"):
         provider = ChatProvider.from_environment()
+    app.logger.info("对话提供方：%s", "已配置" if provider else "未配置（使用内置短句）")
     store = MemoryStore(app.config["MEMORY_DB"] or instance / "conversation.sqlite")
-    service.configure(store=store, **(
+    # 每轮只记决策原因（approved/fallback 原因），不记用户原话，便于现场排查。
+    service.configure(store=store, on_decision=lambda reason: app.logger.info("对话决策：%s", reason), **(
         {"generator": provider.generate, "reviewer": provider.review} if provider else {}
     ))
     app.extensions["psyche_memory"] = store

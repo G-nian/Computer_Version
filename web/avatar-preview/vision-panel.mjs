@@ -1,11 +1,14 @@
 // 右侧「微表情识别」面板：本机摄像头画面 + 每帧 CV 判据快照。
 //
 // 数据来源：startVision 的 onDebug / onObservation / onCalibration / onStats。
-// 这些参数只在本页展示，不进入 wire contract；协议里仍然只发
-// {t_ms, event, quality, confidence}。面板不参与判定，只把依据摊开给人看。
+// onDebug、onCalibration、onStats 只在本页展示，不进入 wire contract；
+// onObservation 的正式字段（t_ms/event/quality/confidence，以及 model_result 的
+// labels/model_version）按 contracts/events.v1.json 随 vision.event 上行。
+// 面板不参与判定，只把依据摊开给人看。
 
 const QUALITY_LABEL = { good: "好", low: "偏低", unavailable: "不可用" };
-// vision/training/labels.json 的八类标签；仅当训练侧真的产出 model_result 时显示。
+// vision/training/labels.json 的八类标签。runtime 目前还没有分类器入口，
+// 因此 real 链路里收不到 model_result；接入后这里直接可用。
 const LABEL_LABEL = {
   neutral: "中性", happiness: "高兴", surprise: "惊讶", sadness: "悲伤",
   anger: "愤怒", disgust: "厌恶", fear: "恐惧", contempt: "轻蔑",
@@ -100,6 +103,19 @@ export function createVisionPanel() {
     if (cell) cell.dd.textContent = value;
   }
 
+  // 没有新快照时把所有格子清回“—”，避免关掉摄像头后仍展示上一帧的判据。
+  function resetRows() {
+    for (const cell of cells.values()) {
+      if (cell.fill) {
+        cell.fill.style.width = "0%";
+        cell.text.textContent = "—";
+      } else {
+        cell.dd.textContent = "—";
+      }
+    }
+    for (const cell of cvCells.values()) cell.dd.textContent = "—";
+  }
+
   function render() {
     pending = false;
     const snapshot = debug;
@@ -107,12 +123,13 @@ export function createVisionPanel() {
     panel.dataset.camera = camera;
     placeholder.textContent = cameraMessage || CAMERA_LABEL[camera] || "摄像头未开启";
 
+    // 1.5 秒内没有新观察就当作“跟踪中”，别把上一次事件一直当成当前事件。
+    const fresh = Boolean(observation) && performance.now() - observationAt < 1500;
     if (camera === "on" && snapshot) {
-      const event = observation && performance.now() - observationAt < 1500
-        ? (EVENT_LABEL[observation.event] ?? observation.event) : "跟踪中";
+      const event = fresh ? (EVENT_LABEL[observation.event] ?? observation.event) : "跟踪中";
       const quality = QUALITY_LABEL[snapshot.quality] ?? snapshot.quality;
       summary.textContent = snapshot.face
-        ? `${event} · 质量${quality}` + (observation ? ` · 置信度${percent(observation.confidence)}` : "")
+        ? `${event} · 质量${quality}` + (fresh ? ` · 置信度${percent(observation.confidence)}` : "")
         : "摄像头已开启，未检测到人脸";
     } else if (camera === "on") {
       summary.textContent = "摄像头已开启，正在启动人脸识别…";
@@ -121,13 +138,15 @@ export function createVisionPanel() {
     }
 
     if (!snapshot) {
+      resetRows();
       set("face", camera === "on" ? "识别中…" : "—");
       return;
     }
-    set("event", observation ? (EVENT_LABEL[observation.event] ?? observation.event) : "未触发");
+    set("event", fresh ? (EVENT_LABEL[observation.event] ?? observation.event)
+      : camera === "on" ? "跟踪中" : "未触发");
     set("quality", QUALITY_LABEL[snapshot.quality] ?? snapshot.quality);
-    set("confidence", observation ? percent(observation.confidence) : "—",
-      observation?.confidence ?? 0);
+    set("confidence", fresh ? percent(observation.confidence) : "—",
+      fresh ? observation.confidence : 0);
     set("face", snapshot.face ? "有" : "无");
     set("ratio", percent(snapshot.faceRatio), snapshot.faceRatio);
     set("mouth", fixed(snapshot.smoothed, 3), snapshot.smoothed);
@@ -156,7 +175,7 @@ export function createVisionPanel() {
     setCv("labels", labels.length
       ? labels.map((item) => `${LABEL_LABEL[item.label_id] ?? item.label_id} ${percent(item.score)}`).join(" · ")
       : "—");
-    setCv("model", modelResult?.model_version ?? "未接入（FER+ 权重未交付）");
+    setCv("model", modelResult?.model_version ?? "未接入（运行时未产出 model_result）");
     setCv("time", snapshot.t_ms === undefined ? "—" : `${Math.round(snapshot.t_ms)} ms`);
     if (calibration) {
       const parts = [calibration.verdict ?? (calibration.ok ? "good" : "unavailable")];
@@ -188,15 +207,22 @@ export function createVisionPanel() {
     camera = detail.state ?? "off";
     cameraMessage = detail.message ?? "";
     if (camera !== "on") {
+      // 关摄像头等于撤回同意：判据、标签、统计、校准和事件记录一起清空，
+      // 重新打开时不能把上次的结果当成当前结果。
       debug = null;
       observation = null;
+      modelResult = null;
+      stats = null;
+      calibration = null;
+      eventList.replaceChildren();
+      summary.title = "";
     }
     schedule();
   });
 
   return {
-    show() {
-      panel.hidden = false;
+    show(visible = true) {
+      panel.hidden = !visible;
     },
     setCamera(state, message = "") {
       camera = state;
@@ -204,11 +230,14 @@ export function createVisionPanel() {
       schedule();
     },
     updateDebug(snapshot) {
-      if (!snapshot) return;
+      // 关掉摄像头后仍可能有一条排队中的回调到达：此时一律不接收，
+      // 否则会绕过上面的清空逻辑把旧帧写回面板。
+      if (!snapshot || camera !== "on") return;
       debug = snapshot;
       schedule();
     },
     updateObservation(entry) {
+      if (camera !== "on") return;
       observation = entry;
       observationAt = performance.now();
       // 训练侧分类器的结果（若有）单独留着显示；没有权重时永远收不到。
@@ -217,10 +246,12 @@ export function createVisionPanel() {
       schedule();
     },
     updateStats(next) {
+      if (camera !== "on") return;
       stats = next;
       schedule();
     },
     updateCalibration(result) {
+      if (camera !== "on") return;
       calibration = result;
       schedule();
     },

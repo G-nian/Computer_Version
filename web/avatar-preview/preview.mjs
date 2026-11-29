@@ -72,6 +72,8 @@ let visionPanel;
 let sessionClock;
 let blink = false;
 let blinkTimer = null;
+let blinkInner = null;
+let disposed = false;
 
 async function readJson(url) {
   const response = await fetch(url);
@@ -264,9 +266,13 @@ function render() {
   }
 }
 
-function setupLivePanel() {
+function setupLivePanel(bootstrap) {
   visionPanel ??= createVisionPanel();
-  visionPanel.show();
+  // 后端关掉视觉、或浏览器拿不到摄像头（非安全上下文）时不显示面板，
+  // 免得出一个没有开关、永远打不开的“摄像头未开启”死面板。
+  if (bootstrap) {
+    visionPanel.show(Boolean(bootstrap.features?.vision) && Boolean(navigator.mediaDevices));
+  }
   if (livePanel) return;
   document.querySelector("#live-controls").hidden = false;
   document.querySelector("#offline-mode").hidden = true;
@@ -293,7 +299,8 @@ export function mount(bootstrap, send, adapters = {}) {
   liveSession?.dispose();
   pause();
   liveMode = true;
-  setupLivePanel();
+  disposed = false;
+  setupLivePanel(bootstrap);
   livePanel.setup(bootstrap);
   liveView = { ...createReplay(), scene: bootstrap.scene_id, mouth: "closed" };
   liveSession = mountSession(bootstrap, send, {
@@ -349,7 +356,9 @@ export function applyEvent(event) {
 }
 
 export function dispose() {
+  disposed = true;
   clearTimeout(blinkTimer);
+  clearTimeout(blinkInner);
   blink = false;
   connection?.dispose();
   connection = undefined;
@@ -369,14 +378,16 @@ function pause() {
 function scheduleBlink() {
   clearTimeout(blinkTimer);
   blinkTimer = setTimeout(() => {
-    if (!liveMode || document.hidden) {
-      scheduleBlink();
+    if (disposed || !liveMode || document.hidden) {
+      if (!disposed) scheduleBlink();
       return;
     }
     blink = true;
     lastDrawing = null;
     render();
-    setTimeout(() => {
+    blinkInner = setTimeout(() => {
+      blinkInner = null;
+      if (disposed) return;
       blink = false;
       lastDrawing = null;
       render();

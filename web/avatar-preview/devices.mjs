@@ -1,3 +1,7 @@
+// 与 input.audio、startVision 共用同一个页面时钟，unavailable 的 t_ms 才能和
+// 其它事件直接相减（clock.js 只在模块加载时取一次原点）。
+import { nowMs } from "/wanghao/web/audio/clock.js";
+
 export function bindDevices(bootstrap, session, { startCapture, startVision }) {
   const microphone = document.querySelector("#microphone");
   const camera = document.querySelector("#camera");
@@ -24,6 +28,9 @@ export function bindDevices(bootstrap, session, { startCapture, startVision }) {
   }
 
   function observe(event) {
+    // 关掉摄像头后仍可能有一条排队中的观察回调到达；除了撤回信号本身，
+    // 一律不再上报，否则服务端会把 vision_at 重新置为可用、面板也会被回填。
+    if (event.event !== "unavailable" && !camera.checked) return;
     if (event.event === "unavailable" && unavailable) return;
     if (session.emit("vision.event", { ...event, seq: visionSeq++ })) {
       unavailable = event.event === "unavailable";
@@ -31,7 +38,7 @@ export function bindDevices(bootstrap, session, { startCapture, startVision }) {
   }
 
   function cameraUnavailable() {
-    observe({ t_ms: Math.round(performance.now()), event: "unavailable", quality: "unavailable", confidence: 0 });
+    observe({ t_ms: nowMs(), event: "unavailable", quality: "unavailable", confidence: 0 });
   }
 
   function announce(state, message = "") {

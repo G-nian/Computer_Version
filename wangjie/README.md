@@ -80,6 +80,7 @@ node vision/tools/build_worker.mjs
 | 本地资产（断网可跑） | 完成 | 模型 3.59 MB（SHA-256 `64184e22…c9ff`）、wasm 28.6 MB、UMD bundle 156 KB |
 | 单元测试 | 完成 | 43 项（15 信号 / 6 事件 / 6 流水线 / 4 接入 / 6 时间轴 / 6 校准）+ 6 项 python（适配器），全绿 |
 | 接上家（郭子毅 `predict.py`） | 完成 | `model_result_adapter.py`：权重包核对（M6）+ 结果转 `model_result`；`unknown` 不发事件；已用上游 fixture 端到端跑通 |
+| 端到端联调（Flask transport） | 完成 | 2026-11-29：真 WebSocket + 真 cookie 会话；高置信视觉把 `turn.state` 置为 `expression=attentive`，低置信不触发；无 `session.error` |
 | 给下家（陈跃权页面） | 完成 | `attach.js` 一行接入；已内置 `transport.py` 的 `quality=good && confidence≥0.5 && seq 严格递增` 门槛 |
 | M7 24 段采集方案 | 完成 | wangjie/docs/collection-plan.md：4 组×6 段、台词脚本、标注流程、打点分工 |
 | M2 加载期校准 | 完成 | `calibrate.js` + `onCalibration`；6 项单测 |

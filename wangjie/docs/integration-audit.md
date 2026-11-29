@@ -107,3 +107,52 @@ return mount(data, send, {
 # 2) 勾选「摄像头」，看浏览器 DevTools → Network → WS 里是否出现 vision.event
 # 3) 用 timeline.html 也能在不开摄像头时验证服务端消费
 ```
+
+---
+
+## 6. 端到端验证（2026-11-29，rebase 到 main@01549a3 之后）
+
+工具：`vision/tools/e2e_transport.py`（真实 cookie 会话 + 真实 WebSocket，不 mock 服务端）。
+环境：`python -m app`（Flask + Flask-Sock，127.0.0.1:8421），`features = {asr: false, tts: false, vision: true, memory: true}`。
+
+### 6.1 事件被接受
+
+```
+→ mouth_motion seq 0 conf 0.72
+→ mouth_motion seq 1 conf 0.31
+→ head_turn    seq 1 conf 0.55   ← 重复 seq，应被丢弃
+→ unavailable  seq 2 conf 0
+← reply.text / turn.state …      错误数 0
+```
+
+服务端没有任何 `session.error`，说明：协议头、枚举、`unavailable` 的 quality/confidence 配套、
+`seq` 严格递增（重复 seq 被静默丢弃）都符合 `app/transport.py` 的预期。
+
+### 6.2 视觉确实改变了角色表情（关键证据）
+
+`app/transport.py` 的规则：最近 1.5 s 内有可用视觉帧时，`turn.state` 会带 `expression="attentive"`。
+用同一会话做对照：
+
+| 组 | 视觉帧 | 收到的 `turn.state` | 结论 |
+| --- | --- | --- | --- |
+| 对照 | `confidence=0.31`（低于 0.5 门槛） | `{state: preparing, reason: input}` **无 expression** | ✓ 弱证据不驱动表情 |
+| 实验 | `confidence=0.85` | `{state: preparing, reason: input, expression: attentive}` | ✓ 强证据驱动表情 |
+
+这一条同时验证了三件事：我们的 `confidence` 语义、transport 的 0.5 门槛、以及 1.5 s 窗口。
+
+### 6.3 复现命令
+
+```powershell
+# 终端 A：起 Flask（占用 8421，所以不要再起 vision/tools/serve.py）
+.venv\python.exe -m app
+
+# 终端 B：跑端到端
+.venv\python.exe vision/tools/e2e_transport.py
+# 需要测试客户端：.venv\python.exe -m pip install websocket-client
+```
+
+### 6.4 附带发现
+
+- `requirements.txt` 已包含 `Flask-Sock==0.7.0` 与 `simple-websocket==1.1.0`（rebase 前本地环境缺这两个包，
+  是环境旧了，不是仓库问题）；
+- `websocket-client` 只是本地测试客户端，**不是**运行时依赖，所以没有写进 `requirements.txt`。

@@ -1,6 +1,6 @@
 /** 生成文件：不要直接编辑。源文件是 signals.js + calibrate.js + emotion.js + pipeline.js + worker.classic.body.js */
 /* eslint-disable */
-/**
+﻿/**
  * 纯逻辑：MediaPipe Face Landmarker 结果 → 可从单测验证的信号与事件。
  *
  * 约束来源：
@@ -69,6 +69,15 @@ const DEFAULT_THRESHOLDS = {
   /** M3：视线代理的"看向镜头"阈值（归一化偏移） */
   gazeCenter: 0.3,
   gazeVertical: 0.4,
+  /** 自适应基线：起判点 = 静息基线 + mouthRise；释放点比起判低 mouthHysteresis */
+  mouthRise: 0.07,
+  mouthHysteresis: 0.035,
+  /** 基线最多把起判点抬高多少（防止抬到永远触发不了） */
+  mouthFloorMax: 0.25,
+  /** unavailable 的重复上报冷却：人脸检测抖动时不要刷屏 */
+  unavailableCooldownMs: 1500,
+  /** 人脸重新稳定这么久之后才允许再报一次 unavailable */
+  faceStableMs: 600,
 };
 
 /** Categories[] → {name: score}；缺失值按 0 处理。 */
@@ -265,6 +274,7 @@ function createSignalTracker(options = {}) {
   let mouthAbove = 0;
   let headTurned = false;
   let lastFaceMs = -Infinity;
+  let faceSince = null;
   let unavailableSent = false;
   let lastEmit = { mouth_motion: -Infinity, head_turn: -Infinity, unavailable: -Infinity };
   let firstMs = null;
@@ -305,7 +315,28 @@ function createSignalTracker(options = {}) {
       frames: windowBuffer.length,
       mean: round3(total / count),
       activeRatio: round3(active / count),
+      floor: round3(quantile(windowBuffer.map((item) => item.raw), 0.25)),
     };
+  }
+
+  /**
+   * 自适应基线：静息时 blendshape 本身就有非零值（不同人差异很大，实测可到 0.1–0.2）。
+   * 用最近窗口的 25% 分位当作"这个人静息时的水平"，起判点抬到基线以上，
+   * 避免不动也在报 mouth_motion。上限封顶，防止把阈值抬到永远触发不了。
+   */
+  function mouthGate() {
+    const floor = quantile(windowBuffer.map((item) => item.raw), 0.25);
+    const cap = thresholds.mouthOn + thresholds.mouthFloorMax;
+    const on = Math.min(cap, Math.max(thresholds.mouthOn, floor + thresholds.mouthRise));
+    const off = Math.max(thresholds.mouthOff, on - thresholds.mouthHysteresis);
+    return { floor: round3(floor), on: round3(on), off: round3(off) };
+  }
+
+  function quantile(values, q) {
+    if (!values.length) return 0;
+    const sorted = [...values].sort((a, b) => a - b);
+    const index = Math.min(sorted.length - 1, Math.max(0, Math.floor(q * (sorted.length - 1))));
+    return sorted[index];
   }
 
   function reset() {
@@ -339,6 +370,7 @@ function createSignalTracker(options = {}) {
     const hasFace = Array.isArray(frame.landmarks) && frame.landmarks.length > 0;
 
     if (!hasFace) {
+      faceSince = null;
       // 从未见过脸时从第一帧开始计时，避免一开页面就报不可用
       const base = lastFaceMs === -Infinity ? firstMs : lastFaceMs;
       const gap = t - base;
@@ -361,7 +393,7 @@ function createSignalTracker(options = {}) {
         lookingAtCamera: false,
         window: updateWindow(t, 0),
       };
-      if (!unavailableSent && gap >= thresholds.faceGraceMs && t - lastEmit.unavailable >= thresholds.cooldownMs) {
+      if (!unavailableSent && gap >= thresholds.faceGraceMs && t - lastEmit.unavailable >= thresholds.unavailableCooldownMs) {
         unavailableSent = true;
         lastEmit.unavailable = t;
         return { t_ms: t, event: "unavailable", quality: "unavailable", confidence: 0 };
@@ -370,7 +402,10 @@ function createSignalTracker(options = {}) {
     }
 
     lastFaceMs = t;
-    unavailableSent = false;
+    // 只有人脸稳定存在一段时间后，才允许重新武装 unavailable：
+    // 检测偶尔丢一两帧很常见，否则会反复上报
+    if (faceSince === null) faceSince = t;
+    if (unavailableSent && t - faceSince >= thresholds.faceStableMs) unavailableSent = false;
 
     const map = blendshapeMap(frame.blendshapes);
     const raw = mouthActivity(map);
@@ -385,16 +420,17 @@ function createSignalTracker(options = {}) {
     const gaze = eyeGaze(frame.landmarks);
     const windowStats = updateWindow(t, raw);
 
-    // 嘴部：消抖用「原始值连续 N 帧超阈」判定，避免单帧尖峰被 EMA 拖长而误触发；
+    // 嘴部：起判点按"这个人静息时的基线"自适应抬高，再用「原始值连续 N 帧超阈」消抖。
     // 释放用 EMA 回落 + 原始值同时低，避免在阈值附近抖动。
+    const gate = mouthGate();
     if (!mouthActive) {
-      if (raw >= thresholds.mouthOn) {
+      if (raw >= gate.on) {
         mouthAbove += 1;
         if (mouthAbove >= thresholds.mouthFramesToArm) mouthActive = true;
       } else {
         mouthAbove = 0;
       }
-    } else if (smoothedMouth <= thresholds.mouthOff && raw <= thresholds.mouthOff) {
+    } else if (smoothedMouth <= gate.off && raw <= gate.off) {
       mouthActive = false;
       mouthAbove = 0;
     }
@@ -428,6 +464,10 @@ function createSignalTracker(options = {}) {
         : false,
       // M5：最近 windowMs 的窗口统计
       window: windowStats,
+      // 自适应基线：静息水平与当前起判点，便于解释"为什么没触发/为什么触发了"
+      mouthFloor: gate.floor,
+      mouthGateOn: gate.on,
+      mouthGateOff: gate.off,
     };
 
     if (mouthActive && t - lastEmit.mouth_motion >= thresholds.cooldownMs) {

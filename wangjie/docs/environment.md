@@ -191,6 +191,9 @@ cd ..
 | `windowMs`（M5 滑动窗口） | 600（落在基线 0.5–1 s 内） |
 | `gazeCenter / gazeVertical`（M3 视线代理阈值） | 0.3 / 0.4 |
 | `calibrateMs`（M2 加载期校准） | 1500 |
+| `mouthRise / mouthHysteresis`（自适应静息基线） | 0.07 / 0.035 |
+| `mouthFloorMax`（基线最多把起判点抬高多少） | 0.25 |
+| `unavailableCooldownMs / faceStableMs`（防抖动） | 1500 / 600 |
 
 **阈值为什么改成这样**：2026-11-28 首轮 Worker 实测里，人在静默状态仍持续产出
 `mouth_motion`，confidence 只有 **0.02–0.13**——说明原来的 `mouthOn=0.045` / `mouthOff=0.02`

@@ -104,14 +104,16 @@ test("tracker：无人脸超过宽限期只报一次 unavailable，脸回来后�
   assert.equal(first.length, 1);
   assert.deepEqual(first[0], { t_ms: 400, event: "unavailable", quality: "unavailable", confidence: 0 });
 
-  // 人脸回来 → 再消失，应能再报一次
-  tracker.push({ t_ms: 1300, landmarks: centeredFace(), blendshapes: blend([["jawOpen", 0.1]]), brightness: 120 });
+  // 人脸回来且稳定 >= faceStableMs(600ms) → 再消失时才会重报
+  for (let t = 1300; t <= 2000; t += 100) {
+    tracker.push({ t_ms: t, landmarks: centeredFace(), blendshapes: blend([["jawOpen", 0.1]]), brightness: 120 });
+  }
   const again = [];
-  for (let t = 1400; t <= 2200; t += 100) {
+  for (let t = 2100; t <= 4200; t += 100) {
     const observation = tracker.push({ ...none, t_ms: t });
     if (observation) again.push(observation);
   }
-  assert.equal(again.length, 1, "重新离开视野后应再报一次");
+  assert.equal(again.length, 1, "人脸稳定回来后再离开，应重报一次");
 });
 
 test("tracker：转头只在跨越阈值时发一条", () => {
@@ -240,6 +242,56 @@ test("tracker.debug 给出视线代理与滑窗口统计（M3/M5）", () => {
   assert.equal(third.window.frames, 1, JSON.stringify(third.window));
 });
 
+test("自适应基线：静息就有 0.15 的人，不动也不再报 mouth_motion", () => {
+  const tracker = createSignalTracker();
+  const base = { landmarks: centeredFace(), brightness: 130 };
+  const emitted = [];
+  for (let t = 0; t <= 3000; t += 80) {
+    const observation = tracker.push({ ...base, t_ms: t, blendshapes: blend([["jawOpen", 0.15]]) });
+    if (observation) emitted.push(observation);
+  }
+  assert.equal(emitted.length, 0, `静息 0.15 不该触发，实际 ${emitted.length} 条`);
+  const debug = tracker.debug();
+  assert.ok(debug.mouthFloor >= 0.1, `基线应被抬高，实际 ${debug.mouthFloor}`);
+  assert.ok(debug.mouthGateOn > 0.15, `起判点应高于静息，实际 ${debug.mouthGateOn}`);
+});
+
+test("自适应基线：抬高起判点后，正常说话仍然触发", () => {
+  const tracker = createSignalTracker();
+  const base = { landmarks: centeredFace(), brightness: 130 };
+  // 先静息 1.5 s 建立基线
+  for (let t = 0; t <= 1500; t += 80) {
+    tracker.push({ ...base, t_ms: t, blendshapes: blend([["jawOpen", 0.15]]) });
+  }
+  const emitted = [];
+  for (let t = 1600; t <= 2000; t += 80) {
+    const observation = tracker.push({ ...base, t_ms: t, blendshapes: blend([["jawOpen", 0.55]]) });
+    if (observation) emitted.push(observation);
+  }
+  assert.ok(emitted.length >= 1, "说话时应当触发");
+  assert.ok(emitted[0].confidence > 0.4);
+});
+
+test("unavailable 抖动抑制：人脸反复闪断只报一次", () => {
+  const tracker = createSignalTracker();
+  const face = { landmarks: centeredFace(), blendshapes: blend([["jawOpen", 0.02]]), brightness: 130 };
+  const none = { landmarks: null, blendshapes: null, brightness: null };
+  const emitted = [];
+  const push = (t, frame) => {
+    const observation = tracker.push({ ...frame, t_ms: t });
+    if (observation) emitted.push(observation);
+  };
+
+  for (let t = 0; t <= 1000; t += 100) push(t, face); // 稳定有脸
+  for (let t = 1100; t <= 2400; t += 100) push(t, none); // 丢掉 → 报一次
+  push(2500, face); // 短暂回来 100ms（不足 faceStableMs）
+  push(2600, none);
+  for (let t = 2700; t <= 6000; t += 100) push(t, none); // 再次丢掉，但被冷却挡住
+
+  const unavailables = emitted.filter((item) => item.event === "unavailable");
+  assert.equal(unavailables.length, 1, `应只报 1 次，实际 ${unavailables.length} 次`);
+});
+
 test("tracker.pushModelResult 强制 model_version 与非空 labels", () => {
   const tracker = createSignalTracker();
   assert.throws(() => tracker.pushModelResult({ t_ms: 10, labels: [], model_version: "v1" }));
@@ -252,6 +304,6 @@ test("tracker.pushModelResult 强制 model_version 与非空 labels", () => {
   });
   assert.equal(observation.event, "model_result");
   assert.equal(observation.model_version, "face8-v2@sha256:abc");
-  assert.deepEqual(observation.labels, [{ label_id: "smile", score: 0.9123 }]);
-  assert.equal(observation.confidence, 0.9123);
+  assert.deepEqual(observation.labels, [{ label_id: "smile", score: 0.912 }]);
+  assert.equal(observation.confidence, 0.912);
 });

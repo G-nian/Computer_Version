@@ -194,6 +194,10 @@ cd ..
   `initialGaze`、`engageFromFirstTurn`），对应基线 §2。
 - **回视代理**（M3）：`eyeGaze()` 用虹膜相对眼框中心的偏移给出 -1..1 的方向代理（不是真实视点），
   `lookingAtCamera` 可作“看回镜头”的补充证据；不新增事件类型，只进调试快照。
+- **自适应静息基线**：不同人静息的 blendshape 差异很大（实测可达 0.1–0.2），所以起判点按最近 600 ms 的
+  25% 分位动态抬高（mouthRise 0.07，上限 mouthFloorMax 0.25）；不动时不再报 mouth_motion。
+- **unavailable 防抖**：人脸偶尔丢一两帧很常见，只有人脸稳定 ≥ aceStableMs(600ms) 才重新武装，
+  且两次上报至少间隔 unavailableCooldownMs(1500ms)。
 - **滑动窗口**（M5）：`windowMs` 默认 600 ms（落在基线 0.5–1 s 内），调试快照给 `window.mean` 与
   `window.activeRatio`，让“仍在续说”可解释；判定仍用 EMA + 连续帧消抖。
 - 与契约的自动校验链（Node 产帧 → Python 校验器）。

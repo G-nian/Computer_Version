@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "kind": "fixture",
+  "model_version": "fixture-only",
+  "label_version": "fixture-v1",
+  "status_note": "测试用的接口替身：恒返回 unknown，不产生 model_result。"
+}

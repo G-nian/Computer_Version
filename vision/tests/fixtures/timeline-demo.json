@@ -1,0 +1,21 @@
+{
+  "id": "timeline-demo",
+  "title": "固定时间轴：说话 → 转头 → 低质 → 不可用 → 扩类",
+  "note": "用于在没有摄像头时驱动服务端。t_ms 为相对片段起点的毫秒数，必须严格递增。",
+  "items": [
+    { "t_ms": 200, "event": "mouth_motion", "quality": "good", "confidence": 0.68 },
+    { "t_ms": 640, "event": "mouth_motion", "quality": "good", "confidence": 0.72 },
+    { "t_ms": 1080, "event": "head_turn", "quality": "good", "confidence": 0.55 },
+    { "t_ms": 1520, "event": "mouth_motion", "quality": "good", "confidence": 0.61 },
+    { "t_ms": 2100, "event": "mouth_motion", "quality": "low", "confidence": 0.44 },
+    { "t_ms": 3200, "event": "unavailable", "quality": "unavailable", "confidence": 0 },
+    {
+      "t_ms": 4200,
+      "event": "model_result",
+      "quality": "good",
+      "confidence": 0.83,
+      "model_version": "fixture-v1",
+      "labels": [{ "label_id": "fixture_action", "score": 0.83 }]
+    }
+  ]
+}

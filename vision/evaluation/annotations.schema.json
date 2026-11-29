@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "视觉对照 trial",
+  "description": "每个片段一行；同一 clip 在 vision_on / vision_off 两个 variant 下各记一行，用于配对比较。字段名对齐 docs/demo-development-baseline.md §8 的建议日志字段。",
+  "type": "object",
+  "required": ["trial_id", "clip", "variant", "scenario", "t_pause_ms", "actual_action"],
+  "additionalProperties": true,
+  "properties": {
+    "trial_id": { "type": "string", "minLength": 1, "examples": ["V01-on"] },
+    "clip": { "type": "string", "minLength": 1, "description": "片段文件或编号，配对比较按它分组" },
+    "variant": {
+      "type": "string",
+      "enum": ["vision_on", "vision_off", "vision_low"],
+      "description": "视觉可用 / 关闭视觉 / 低质量画面（基线要求三种情况都覆盖）"
+    },
+    "scenario": {
+      "type": "string",
+      "enum": ["continue", "handoff"],
+      "description": "人工标注：停顿后用户仍继续说（continue）或明确交棒（handoff）"
+    },
+    "t_pause_ms": { "type": "integer", "minimum": 0, "description": "以片段起点为 0 的停顿时刻" },
+    "t_decision_ms": {
+      "type": ["integer", "null"],
+      "minimum": 0,
+      "description": "系统提交接话决定的时刻；null 表示实验窗口内没有决定"
+    },
+    "t_first_audio_ms": {
+      "type": ["integer", "null"],
+      "minimum": 0,
+      "description": "第一声实际播出的时刻（不是服务端首包时间）"
+    },
+    "t_audio_stop_ms": { "type": ["integer", "null"], "minimum": 0 },
+    "expected_action": { "type": "string", "enum": ["wait", "respond"] },
+    "actual_action": { "type": "string", "enum": ["wait", "respond"] },
+    "visual_quality": { "type": "string", "enum": ["good", "low", "unavailable", "unknown"] },
+    "extra_clarifications": { "type": "integer", "minimum": 0, "description": "该片段内多余的澄清次数" },
+    "barge_in": { "type": "boolean", "description": "是否在用户继续说时抢先接话" },
+    "result": { "type": "string", "enum": ["correct", "barge_in", "missed", "late", "other"] },
+    "model_version": { "type": "string" },
+    "device": { "type": "string" },
+    "notes": { "type": "string" }
+  }
+}

@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>视觉观察器 · 有效/低质/不可用 三类样例</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { font: 14px/1.5 system-ui, "Segoe UI", "Microsoft YaHei", sans-serif; margin: 24px; }
+      h1 { font-size: 18px; margin: 0 0 4px; }
+      .sub { color: #888; margin: 0 0 16px; }
+      .stage { position: relative; width: 480px; height: 360px; }
+      /* video 只当"帧源"用：opacity:0 保持解码但不上屏，画面统一由 canvas 画（绕开 <video> 渲染问题） */
+      video { position: absolute; inset: 0; width: 480px; height: 360px; opacity: 0; pointer-events: none; }
+      #preview { position: absolute; inset: 0; width: 480px; height: 360px; display: block; background: #111; border-radius: 8px; }
+      #overlay { position: absolute; inset: 0; width: 480px; height: 360px; pointer-events: none; background: transparent; border-radius: 8px; }
+      .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
+      button { padding: 6px 12px; border-radius: 6px; border: 1px solid #bbb; background: #f7f7f7; cursor: pointer; }
+      button:disabled { opacity: .5; cursor: default; }
+      select { padding: 5px 8px; border-radius: 6px; border: 1px solid #bbb; max-width: 320px; }
+      #status, #stats, #diag { font-variant-numeric: tabular-nums; }
+      #stats { color: #555; }
+      #diag { color: #777; font-size: 12px; white-space: pre-wrap; }
+      table { border-collapse: collapse; width: 100%; max-width: 760px; }
+      th, td { text-align: left; padding: 3px 8px; border-bottom: 1px solid #ddd; font-variant-numeric: tabular-nums; }
+      th { font-weight: 600; color: #555; }
+      .good { color: #18794e; } .low { color: #b45309; } .unavailable { color: #b91c1c; }
+      code { background: rgba(127,127,127,.15); padding: 1px 4px; border-radius: 4px; }
+      .note { color: #888; font-size: 12px; }
+    </style>
+  </head>
+  <body>
+    <h1>视觉观察器</h1>
+    <p class="sub">
+      按 <code>docs/weekend-modules.md</code> §5 的 <code>startVision(videoElement, onObservation)</code> 接入。
+      表格每行就是交给传输层的一条 <code>vision.event</code> 观察值。
+    </p>
+
+    <div class="stage">
+      <video id="cam" playsinline muted autoplay></video>
+      <canvas id="preview" width="480" height="360"></canvas>
+      <canvas id="overlay" width="480" height="360"></canvas>
+    </div>
+
+    <div class="row">
+      <label>摄像头
+        <select id="device"><option value="">（打开后自动列出）</option></select>
+      </label>
+      <button id="refresh">刷新设备</button>
+    </div>
+
+    <div class="row">
+      <label>推理位置
+        <select id="mode">
+          <option value="worker" selected>Web Worker（推荐，基线要求）</option>
+          <option value="main">主线程（调试用）</option>
+        </select>
+      </label>
+      <label>设备
+        <select id="delegate">
+          <option value="GPU" selected>GPU</option>
+          <option value="CPU">CPU</option>
+        </select>
+      </label>
+      <button id="start">打开摄像头</button>
+      <button id="stop" disabled>关闭摄像头</button>
+    </div>
+
+    <div class="row">
+      <span id="status">未启动</span>
+      <span id="stats"></span>
+    </div>
+    <div class="row"><span id="diag"></span></div>
+    <div class="row"><span id="debug" class="note"></span></div>
+
+    <div class="row">
+      <button id="copy" disabled>复制诊断（点一下，然后粘给我）</button>
+      <span class="note" id="copyHint"></span>
+    </div>
+    <textarea id="dump" readonly rows="6"
+      style="width:100%;max-width:760px;font:12px/1.4 Consolas,monospace;border-radius:6px;border:1px solid #ccc;padding:8px;background:#fafafa;color:#333"></textarea>
+
+    <div class="row">
+      <button data-sample="good">送一条有效样例</button>
+      <button data-sample="low">送一条低质样例</button>
+      <button data-sample="unavailable">送一条不可用样例</button>
+      <button data-sample="model">送一条 model_result</button>
+    </div>
+    <p class="note">
+      不接摄像头也能点上面四个按钮验页面接线（对应交付清单里的“两类样例”）。
+      <br />“画面亮度”是从 <code>video</code> 元素直接采样得到的平均亮度（0–255）：
+      <strong>&lt; 10 说明摄像头真的没出画</strong>（不是显示问题）。
+    </p>
+
+    <table>
+      <thead>
+        <tr><th>seq</th><th>t_ms</th><th>event</th><th>quality</th><th>confidence</th><th>model_version</th></tr>
+      </thead>
+      <tbody id="log"></tbody>
+    </table>
+
+    <script type="module">
+      import { startVision } from "./index.js";
+      import { createSeqCounter, toVisionFrame } from "./emit.js";
+
+      const video = document.getElementById("cam");
+      const preview = document.getElementById("preview");
+      const previewCtx = preview.getContext("2d");
+      const overlay = document.getElementById("overlay");
+      const ctx = overlay.getContext("2d");
+      const statusEl = document.getElementById("status");
+      const statsEl = document.getElementById("stats");
+      const diagEl = document.getElementById("diag");
+      const debugEl = document.getElementById("debug");
+      const logEl = document.getElementById("log");
+      const startBtn = document.getElementById("start");
+      const stopBtn = document.getElementById("stop");
+      const modeEl = document.getElementById("mode");
+      const delegateEl = document.getElementById("delegate");
+      const deviceEl = document.getElementById("device");
+      const refreshBtn = document.getElementById("refresh");
+      const copyBtn = document.getElementById("copy");
+      const copyHint = document.getElementById("copyHint");
+      const dumpEl = document.getElementById("dump");
+      const stages = [];
+      let previewRaf = 0;
+      let calibrationText = "";
+      let lastSample = { text: "（摄像头未打开）", at: null };
+
+      const sessionId = new URLSearchParams(location.search).get("session") || "S-local-01";
+      const seq = createSeqCounter(0);
+      let stopVision = null;
+      let stream = null;
+
+      // 采样用的小画布：只用来判断"摄像头到底有没有出画"
+      const probe = document.createElement("canvas");
+      probe.width = 32;
+      probe.height = 24;
+      const probeCtx = probe.getContext("2d", { willReadFrequently: true });
+
+      function meanLuma() {
+        if (!video.videoWidth) return null;
+        try {
+          probeCtx.drawImage(video, 0, 0, probe.width, probe.height);
+          const { data } = probeCtx.getImageData(0, 0, probe.width, probe.height);
+          let total = 0;
+          for (let i = 0; i < data.length; i += 4) {
+            total += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+          }
+          return Math.round(total / (data.length / 4));
+        } catch {
+          return null;
+        }
+      }
+
+      async function listDevices() {
+        try {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          const cams = devices.filter((d) => d.kind === "videoinput");
+          const current = deviceEl.value;
+          deviceEl.innerHTML = "";
+          if (cams.length === 0) {
+            deviceEl.innerHTML = '<option value="">（没有可用摄像头）</option>';
+            return;
+          }
+          for (const [i, cam] of cams.entries()) {
+            const opt = document.createElement("option");
+            opt.value = cam.deviceId;
+            opt.textContent = `${cam.label || "摄像头 " + (i + 1)}`;
+            deviceEl.append(opt);
+          }
+          if (current) deviceEl.value = current;
+        } catch (error) {
+          diagEl.textContent = "枚举设备失败：" + error.message;
+        }
+      }
+      refreshBtn.addEventListener("click", listDevices);
+      listDevices();
+
+      function paint(observation) {
+        const frame = toVisionFrame(observation, { sessionId, seq: seq.next() });
+        const row = document.createElement("tr");
+        row.innerHTML =
+          `<td>${frame.seq}</td><td>${frame.t_ms}</td><td>${frame.event}</td>` +
+          `<td class="${frame.quality}">${frame.quality}</td>` +
+          `<td>${frame.confidence.toFixed(2)}</td><td>${frame.model_version ?? ""}</td>`;
+        logEl.prepend(row);
+        return frame;
+      }
+
+      const samples = {
+        good: { t_ms: 200, event: "mouth_motion", quality: "good", confidence: 0.78 },
+        low: { t_ms: 260, event: "mouth_motion", quality: "low", confidence: 0.41 },
+        unavailable: { t_ms: 320, event: "unavailable", quality: "unavailable", confidence: 0 },
+        model: {
+          t_ms: 380,
+          event: "model_result",
+          quality: "good",
+          confidence: 0.83,
+          model_version: "fixture-v1",
+          labels: [{ label_id: "fixture_action", score: 0.83 }],
+        },
+      };
+      for (const btn of document.querySelectorAll("[data-sample]")) {
+        btn.addEventListener("click", () => paint({ ...samples[btn.dataset.sample] }));
+      }
+
+      function drawLandmarks(frame) {
+        ctx.clearRect(0, 0, overlay.width, overlay.height);
+        const face = frame?.landmarks;
+        if (!face) return;
+        ctx.fillStyle = "#22d3ee";
+        for (const p of face) {
+          ctx.fillRect(p.x * overlay.width - 0.5, p.y * overlay.height - 0.5, 1.5, 1.5);
+        }
+      }
+
+      function describeVideo() {
+        const track = stream?.getVideoTracks?.()[0];
+        const settings = track?.getSettings?.() ?? {};
+        const luma = meanLuma();
+        return [
+          `video: ${video.videoWidth}×${video.videoHeight} readyState=${video.readyState} currentTime=${video.currentTime.toFixed(2)}`,
+          `track: ${track?.label || "(无)"} · ${settings.width ?? "?"}×${settings.height ?? "?"} @${settings.frameRate ? Math.round(settings.frameRate) : "?"}fps`,
+          `画面亮度 ${luma === null ? "无法采样" : luma}${luma !== null && luma < 10 ? "  ← 摄像头没有出画（不是显示问题）" : ""}`,
+        ].join("\n");
+      }
+
+      /** 把 video 的帧画到 canvas：video 本身 opacity:0，不参与上屏，规避部分机器上 <video> 渲染成黑块。 */
+      function startPreview() {
+        cancelAnimationFrame(previewRaf);
+        const draw = () => {
+          previewRaf = requestAnimationFrame(draw);
+          if (!video.videoWidth || video.readyState < 2) return;
+          previewCtx.drawImage(video, 0, 0, preview.width, preview.height);
+        };
+        previewRaf = requestAnimationFrame(draw);
+      }
+
+      function stopPreview() {
+        cancelAnimationFrame(previewRaf);
+        previewRaf = 0;
+        previewCtx.clearRect(0, 0, preview.width, preview.height);
+        ctx.clearRect(0, 0, overlay.width, overlay.height);
+      }
+
+      /** 运行中每秒存一份采样，这样即使关掉摄像头再点复制，也能看到关闭前的真实值 */
+      function snapshotSample() {
+        if (!stream) return;
+        lastSample = { text: describeVideo(), at: new Date().toLocaleTimeString() };
+      }
+
+      /** 把页面上的自检信息拼成一段文本，方便整段复制发给别人。 */
+      function dumpText() {
+        const rows = [...logEl.querySelectorAll("tr")]
+          .slice(0, 12)
+          .map((tr) => [...tr.children].map((td) => td.textContent).join(" · "));
+        return [
+          `# 视觉观察器自检  ${new Date().toLocaleString()}`,
+          `浏览器: ${navigator.userAgent}`,
+          `模式: ${modeEl.value} / ${delegateEl.value}`,
+          `状态: ${statusEl.textContent}`,
+          `统计: ${statsEl.textContent.replace(/^·\s*/, "") || "（无）"}`,
+          "",
+          "## 视频与画面",
+          stream
+            ? describeVideo()
+            : `（摄像头已关闭；以下是关闭前最后一次采样 ${lastSample.at ?? "—"}）\n${lastSample.text}`,
+          "",
+          "## 加载阶段（每步耗时）",
+          stages.length ? stages.map((s) => `- ${s}`).join("\n") : "- （还没有阶段记录）",
+          "",
+          "## 加载期校准（M2）",
+          calibrationText || "（尚未完成校准）",
+          "",
+          "## 当前判据（M3/M4/M5）",
+          debugEl.textContent || "（还没收到帧）",
+          "",
+          "## 事件（最近 12 条：seq · t_ms · event · quality · confidence · model_version）",
+          rows.length ? rows.join("\n") : "（还没有事件）",
+        ].join("\n");
+      }
+
+      function refreshDump() {
+        dumpEl.value = dumpText();
+      }
+
+      copyBtn.addEventListener("click", async () => {
+        const text = dumpText();
+        dumpEl.value = text;
+        try {
+          await navigator.clipboard.writeText(text);
+          copyHint.textContent = "已复制到剪贴板，直接粘到对话里即可";
+        } catch {
+          dumpEl.focus();
+          dumpEl.select();
+          copyHint.textContent = "已选中，按 Ctrl+C 复制";
+        }
+      });
+
+      startBtn.addEventListener("click", async () => {
+        startBtn.disabled = true;
+        const useWorker = modeEl.value === "worker";
+        const delegate = delegateEl.value;
+        statusEl.textContent = `正在加载模型（${useWorker ? "Worker" : "主线程"} / ${delegate}）…`;
+        try {
+          const deviceId = deviceEl.value;
+          // 不用 facingMode：部分 UVC 摄像头带这个约束会给出黑屏
+          const constraints = {
+            audio: false,
+            video: {
+              width: { ideal: 640 },
+              height: { ideal: 480 },
+              ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+            },
+          };
+          stream = await navigator.mediaDevices.getUserMedia(constraints);
+          video.srcObject = stream;
+          await video.play();
+          startPreview();
+          await listDevices(); // 授权后才有 label
+          if (deviceEl.value !== deviceId && deviceId) deviceEl.value = deviceId;
+
+          const onObservation = (observation) => {
+            paint(observation);
+            statusEl.textContent = `运行中 · 最新 ${observation.event}/${observation.quality}`;
+          };
+          const baseOptions = {
+            useWorker,
+            delegate,
+            onFrame: useWorker ? null : (frame) => drawLandmarks(frame),
+            onStats: (stats) => {
+              statsEl.textContent =
+                `· 实测 ${stats.fps} FPS（累计 ${stats.processed} 帧 / 错误 ${stats.errors}）` +
+                ` · ${stats.useWorker ? "Worker" : "主线程"} · ${stats.delegate}`;
+              diagEl.textContent = describeVideo();
+              snapshotSample();
+              refreshDump();
+            },
+            onError: (message) => {
+              statusEl.textContent = "运行时错误：" + message;
+            },
+            onStage: (name, ms, totalMs) => {
+              const line = `${name} = ${ms} ms（累计 ${totalMs} ms）`;
+              stages.push(line);
+              console.log(`[vision stage] ${line}`);
+              statusEl.textContent = `加载中：${line}`;
+              refreshDump();
+            },
+            // M2：加载期校准结论（可见性/取景/侧脸/光照 + 建议）
+            onCalibration: (result) => {
+              console.log("[vision calibration]", result);
+              calibrationText =
+                `校准：${result.verdict}` +
+                (result.reasons?.length ? `（${result.reasons.join("/")}）` : "") +
+                ` · 距离 ${result.guidance?.distance ?? "?"} · 光照 ${result.guidance?.lighting ?? "?"}` +
+                ` · 头部 ${result.guidance?.headPose ?? "?"} · 视线 ${result.guidance?.gaze ?? "?"}` +
+                ` · 建议首轮${result.guidance?.engageFromFirstTurn ? "启用" : "不启用"}视觉`;
+              diagEl.textContent = [describeVideo(), calibrationText].join("\n");
+            },
+            // M4：每帧判据（画面质量原因 + 滑窗统计 + 视线代理）
+            onDebug: (snapshot) => {
+              if (!snapshot) return;
+              debugEl.textContent =
+                `判据：face=${snapshot.face} quality=${snapshot.quality}` +
+                (snapshot.reasons?.length ? `(${snapshot.reasons.join("/")})` : "") +
+                ` raw=${snapshot.raw} 窗均=${snapshot.window?.mean} 活跃占比=${snapshot.window?.activeRatio}` +
+                ` gaze=${snapshot.gazeX ?? "?"}${snapshot.lookingAtCamera ? "（看镜头）" : ""}` +
+                (snapshot.raw !== undefined && snapshot.window ? ` 阈=${snapshot.mouthActive ? "动的" : "静的"}` : "");
+              refreshDump();
+            },
+          };
+
+          try {
+            // ?cdn=1：本地资产不存在时（例如从 GitHub Pages 打开）直接走 CDN，省掉一次失败重试
+            const forceCdn = new URLSearchParams(location.search).has("cdn");
+            if (forceCdn) {
+              statusEl.textContent = "使用 CDN 资产（?cdn=1）…";
+              stopVision = await startVision(video, onObservation, baseOptions);
+            } else {
+              stopVision = await startVision(video, onObservation, {
+                ...baseOptions,
+                modelUrl: "models/face_landmarker.task",
+                wasmRoot: "models/wasm",
+              });
+            }
+          } catch (localError) {
+            statusEl.textContent = "本地资产加载失败，改用 CDN 重试…";
+            stopVision = await startVision(video, onObservation, baseOptions);
+          }
+          stopBtn.disabled = false;
+          copyBtn.disabled = false;
+          statusEl.textContent = `运行中 · ${useWorker ? "Worker" : "主线程"} / ${delegate}`;
+          modeEl.disabled = true;
+          delegateEl.disabled = true;
+          diagEl.textContent = describeVideo();
+          refreshDump();
+        } catch (error) {
+          statusEl.textContent = "启动失败：" + error.message;
+          diagEl.textContent = describeVideo();
+          startBtn.disabled = false;
+          stream?.getTracks().forEach((t) => t.stop());
+          stream = null;
+        }
+      });
+
+      stopBtn.addEventListener("click", () => {
+        stopVision?.();
+        stopVision = null;
+        snapshotSample();
+        stream?.getTracks().forEach((t) => t.stop());
+        stream = null;
+        stopPreview();
+        statsEl.textContent = "";
+        diagEl.textContent = "";
+        startBtn.disabled = false;
+        stopBtn.disabled = true;
+        modeEl.disabled = false;
+        delegateEl.disabled = false;
+        statusEl.textContent = "已关闭摄像头（应只上报一次 unavailable，且不影响文字入口）";
+        refreshDump();
+      });
+    </script>
+  </body>
+</html>

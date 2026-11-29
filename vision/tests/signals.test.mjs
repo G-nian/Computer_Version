@@ -1,0 +1,257 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  assessQuality,
+  blendshapeMap,
+  createSignalTracker,
+  DEFAULT_THRESHOLDS,
+  eyeGaze,
+  faceBox,
+  headPose,
+  mouthActivity,
+} from "../runtime/signals.js";
+
+/** 造一份"正面、居中、正常大小"的关键点，再按需要改个别点。 */
+function centeredFace(overrides = {}) {
+  const points = Array.from({ length: 478 }, () => ({ x: 0.5, y: 0.5 }));
+  points[1] = { x: 0.5, y: 0.55 }; // noseTip
+  points[10] = { x: 0.5, y: 0.3 }; // forehead
+  points[152] = { x: 0.5, y: 0.78 }; // chin
+  points[33] = { x: 0.38, y: 0.45 }; // leftEyeOuter
+  points[133] = { x: 0.46, y: 0.45 }; // leftEyeInner
+  points[362] = { x: 0.54, y: 0.45 }; // rightEyeInner
+  points[263] = { x: 0.62, y: 0.45 }; // rightEyeOuter
+  return Object.assign(points, overrides);
+}
+
+function blend(pairs) {
+  return [{ categories: pairs.map(([categoryName, score]) => ({ categoryName, score })) }];
+}
+
+test("blendshapeMap 把 Categories[] 拍平成名字到分数", () => {
+  const map = blendshapeMap(blend([["jawOpen", 0.4], ["mouthClose", 0.1]]));
+  assert.equal(map.jawOpen, 0.4);
+  assert.equal(map.mouthClose, 0.1);
+  assert.equal(blendshapeMap(null).jawOpen ?? 0, 0);
+  assert.equal(blendshapeMap([]).jawOpen ?? 0, 0);
+});
+
+test("mouthActivity：张嘴比静默高一个量级", () => {
+  const quiet = mouthActivity(blendshapeMap(blend([["jawOpen", 0.005], ["mouthClose", 0.9]])));
+  const talking = mouthActivity(blendshapeMap(blend([["jawOpen", 0.55], ["mouthFunnel", 0.2]])));
+  assert.ok(talking > quiet * 5, `talking=${talking} quiet=${quiet}`);
+  assert.ok(talking <= 1 && quiet >= 0);
+});
+
+test("faceBox 与人脸面积比例", () => {
+  const box = faceBox(centeredFace());
+  assert.ok(box.area > DEFAULT_THRESHOLDS.minFaceRatio);
+  assert.equal(faceBox([]), null);
+  assert.equal(faceBox(null), null);
+});
+
+test("headPose：鼻尖右移给出正偏航，回正给出接近 0", () => {
+  const straight = headPose(centeredFace());
+  assert.ok(Math.abs(straight.yaw) < 0.05, `straight yaw=${straight.yaw}`);
+
+  const turned = centeredFace({ 1: { x: 0.60, y: 0.55 } });
+  const pose = headPose(turned);
+  assert.ok(pose.yaw > DEFAULT_THRESHOLDS.yawOn, `turned yaw=${pose.yaw}`);
+});
+
+test("assessQuality：无点=unavailable，脸太小/太暗/侧过去=low，正常=good", () => {
+  assert.equal(assessQuality({ landmarks: null }).quality, "unavailable");
+  assert.equal(assessQuality({ landmarks: centeredFace() }).quality, "good");
+
+  const tiny = Array.from({ length: 478 }, () => ({ x: 0.5, y: 0.5 }));
+  assert.equal(assessQuality({ landmarks: tiny }).quality, "low");
+
+  const dark = assessQuality({ landmarks: centeredFace(), brightness: 10 });
+  assert.equal(dark.quality, "low");
+  assert.ok(dark.reasons.includes("too_dark"));
+
+  const side = assessQuality({ landmarks: centeredFace({ 1: { x: 0.60, y: 0.55 } }) });
+  assert.equal(side.quality, "low");
+  assert.ok(side.reasons.includes("turned_away"));
+});
+
+test("tracker：持续张嘴只按冷却间隔发事件，而不是每帧一条", () => {
+  const tracker = createSignalTracker();
+  const talking = { landmarks: centeredFace(), blendshapes: blend([["jawOpen", 0.6]]), brightness: 120 };
+  const emitted = [];
+  for (let t = 0; t <= 1000; t += 40) {
+    const observation = tracker.push({ ...talking, t_ms: t });
+    if (observation) emitted.push(observation);
+  }
+  assert.ok(emitted.length >= 1, "至少发一条");
+  assert.ok(emitted.length <= 4, `1000ms 内不应超过 4 条，实际 ${emitted.length}`);
+  for (const observation of emitted) {
+    assert.equal(observation.event, "mouth_motion");
+    assert.equal(observation.quality, "good");
+    assert.ok(observation.confidence > 0 && observation.confidence <= 1);
+  }
+});
+
+test("tracker：无人脸超过宽限期只报一次 unavailable，脸回来后重新计时", () => {
+  const tracker = createSignalTracker({ thresholds: { faceGraceMs: 400 } });
+  const none = { landmarks: null, blendshapes: null, brightness: null };
+  const first = [];
+  for (let t = 0; t <= 1200; t += 100) {
+    const observation = tracker.push({ ...none, t_ms: t });
+    if (observation) first.push(observation);
+  }
+  assert.equal(first.length, 1);
+  assert.deepEqual(first[0], { t_ms: 400, event: "unavailable", quality: "unavailable", confidence: 0 });
+
+  // 人脸回来 → 再消失，应能再报一次
+  tracker.push({ t_ms: 1300, landmarks: centeredFace(), blendshapes: blend([["jawOpen", 0.1]]), brightness: 120 });
+  const again = [];
+  for (let t = 1400; t <= 2200; t += 100) {
+    const observation = tracker.push({ ...none, t_ms: t });
+    if (observation) again.push(observation);
+  }
+  assert.equal(again.length, 1, "重新离开视野后应再报一次");
+});
+
+test("tracker：转头只在跨越阈值时发一条", () => {
+  const tracker = createSignalTracker();
+  const base = { blendshapes: blend([["jawOpen", 0.005]]), brightness: 120 };
+  const emitted = [];
+  for (let t = 0; t <= 600; t += 50) {
+    const landmarks = centeredFace({ 1: { x: 0.62, y: 0.55 } });
+    const observation = tracker.push({ ...base, landmarks, t_ms: t });
+    if (observation) emitted.push(observation);
+  }
+  assert.ok(emitted.length >= 1);
+  assert.equal(emitted[0].event, "head_turn");
+  assert.ok(emitted.every((item) => item.event === "head_turn"));
+});
+
+test("tracker：静默残余（jawOpen≈0.03）不应产生任何事件", () => {
+  const tracker = createSignalTracker();
+  const base = { landmarks: centeredFace(), brightness: 120 };
+  const emitted = [];
+  for (let t = 0; t <= 3000; t += 80) {
+    // 实测里静默时的残余量级：jawOpen 0.02–0.05、mouthClose 很高
+    const observation = tracker.push({ ...base, t_ms: t, blendshapes: blend([["jawOpen", 0.03], ["mouthClose", 0.85]]) });
+    if (observation) emitted.push(observation);
+  }
+  assert.equal(emitted.length, 0, `静默不该出事件，实际 ${emitted.length} 条：${JSON.stringify(emitted[0])}`);
+});
+
+test("tracker：单帧尖峰不触发（消抖要连续两帧）", () => {
+  const tracker = createSignalTracker();
+  const base = { landmarks: centeredFace(), brightness: 120 };
+  const emitted = [];
+  const spikes = [[0.62], [0.03], [0.03], [0.03], [0.03]];
+  spikes.forEach(([jawOpen], index) => {
+    const observation = tracker.push({ ...base, t_ms: index * 80, blendshapes: blend([["jawOpen", jawOpen]]) });
+    if (observation) emitted.push(observation);
+  });
+  assert.equal(emitted.length, 0, "单帧尖峰不该触发");
+});
+
+test("tracker：连续两帧超阈才触发", () => {
+  const tracker = createSignalTracker();
+  const base = { landmarks: centeredFace(), brightness: 120 };
+  const emitted = [];
+  for (let index = 0; index < 4; index += 1) {
+    const observation = tracker.push({ ...base, t_ms: index * 80, blendshapes: blend([["jawOpen", 0.55]]) });
+    if (observation) emitted.push(observation);
+  }
+  assert.equal(emitted.length, 1, "应正好触发一次");
+  assert.ok(emitted[0].confidence > 0.3, `confidence 应接近真实活动量，实际 ${emitted[0].confidence}`);
+});
+
+test("tracker.debug 暴露判据依据（M4）", () => {
+  const tracker = createSignalTracker();
+  const base = { landmarks: centeredFace(), blendshapes: blend([["jawOpen", 0.6]]), brightness: 130 };
+
+  tracker.push({ ...base, t_ms: 100 });
+  const talking = tracker.debug();
+  assert.equal(talking.face, true);
+  assert.equal(talking.quality, "good");
+  assert.ok(talking.raw > 0.4, `raw=${talking.raw}`);
+  assert.deepEqual(talking.reasons, []);
+
+  // 太暗 → quality 变 low 且 reasons 写明原因
+  tracker.push({ ...base, t_ms: 200, brightness: 5 });
+  const dark = tracker.debug();
+  assert.equal(dark.quality, "low");
+  assert.ok(dark.reasons.includes("too_dark"), JSON.stringify(dark.reasons));
+
+  // 无人脸 → reasons 为 no_face
+  tracker.push({ t_ms: 300, landmarks: null, blendshapes: null, brightness: null });
+  const none = tracker.debug();
+  assert.equal(none.face, false);
+  assert.deepEqual(none.reasons, ["no_face"]);
+  assert.equal(none.quality, "unavailable");
+});
+
+test("eyeGaze：虹膜居中≈0，整体偏移给出方向，缺虹膜返回 null", () => {
+  // 把虹膜放到两眼框中心
+  const base = centeredFace({
+    468: { x: 0.42, y: 0.45 }, // 左眼框中心 (0.38+0.46)/2
+    473: { x: 0.58, y: 0.45 }, // 右眼框中心 (0.54+0.62)/2
+    159: { x: 0.42, y: 0.43 },
+    145: { x: 0.42, y: 0.47 },
+    386: { x: 0.58, y: 0.43 },
+    374: { x: 0.58, y: 0.47 },
+  });
+  const centered = eyeGaze(base);
+  assert.ok(Math.abs(centered.gazeX) < 0.05, `centered gazeX=${centered.gazeX}`);
+
+  const shifted = eyeGaze({ ...base, 468: { x: 0.44, y: 0.45 }, 473: { x: 0.6, y: 0.45 } });
+  assert.ok(shifted.gazeX > 0.2, `shifted gazeX=${shifted.gazeX}`);
+
+  const noIris = centeredFace();
+  noIris[468] = undefined;
+  assert.equal(eyeGaze(noIris), null);
+});
+
+test("tracker.debug 给出视线代理与滑窗口统计（M3/M5）", () => {
+  const tracker = createSignalTracker({ thresholds: { windowMs: 300 } });
+  const base = centeredFace({
+    468: { x: 0.42, y: 0.45 },
+    473: { x: 0.58, y: 0.45 },
+    159: { x: 0.42, y: 0.43 },
+    145: { x: 0.42, y: 0.47 },
+    386: { x: 0.58, y: 0.43 },
+    374: { x: 0.58, y: 0.47 },
+  });
+
+  tracker.push({ t_ms: 0, landmarks: base, blendshapes: blend([["jawOpen", 0.5]]), brightness: 130 });
+  const first = tracker.debug();
+  assert.equal(first.lookingAtCamera, true);
+  assert.ok(Math.abs(first.gazeX) < 0.05);
+  assert.equal(first.window.frames, 1);
+  assert.equal(first.window.activeRatio, 1);
+
+  // 静默帧进窗口后 activeRatio 下降
+  tracker.push({ t_ms: 100, landmarks: base, blendshapes: blend([["jawOpen", 0.0]]), brightness: 130 });
+  const second = tracker.debug();
+  assert.equal(second.window.frames, 2);
+  assert.ok(second.window.activeRatio < 1);
+
+  // 超过窗口长度的旧帧被丢弃
+  tracker.push({ t_ms: 1000, landmarks: base, blendshapes: blend([["jawOpen", 0.0]]), brightness: 130 });
+  const third = tracker.debug();
+  assert.equal(third.window.frames, 1, JSON.stringify(third.window));
+});
+
+test("tracker.pushModelResult 强制 model_version 与非空 labels", () => {
+  const tracker = createSignalTracker();
+  assert.throws(() => tracker.pushModelResult({ t_ms: 10, labels: [], model_version: "v1" }));
+  assert.throws(() => tracker.pushModelResult({ t_ms: 10, labels: [{ label_id: "a", score: 0.5 }] }));
+
+  const observation = tracker.pushModelResult({
+    t_ms: 10,
+    labels: [{ label_id: "smile", score: 0.9123 }],
+    model_version: "face8-v2@sha256:abc",
+  });
+  assert.equal(observation.event, "model_result");
+  assert.equal(observation.model_version, "face8-v2@sha256:abc");
+  assert.deepEqual(observation.labels, [{ label_id: "smile", score: 0.912 }]);
+  assert.equal(observation.confidence, 0.912);
+});

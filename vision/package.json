@@ -1,0 +1,11 @@
+{
+  "name": "computer-version-vision",
+  "private": true,
+  "type": "module",
+  "description": "王杰 · 实时 CV 接入：浏览器观察器、事件构造与评测脚手架（不引入构建工具）",
+  "scripts": {
+    "test": "node --test tests/",
+    "fixture": "node tests/make_fixture.mjs",
+    "build:worker": "node tools/build_worker.mjs"
+  }
+}

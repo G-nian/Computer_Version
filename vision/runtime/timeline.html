@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>固定时间轴替身 · 没有摄像头也能联调</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { font: 14px/1.6 system-ui, "Segoe UI", "Microsoft YaHei", sans-serif; margin: 24px; max-width: 900px; }
+      h1 { font-size: 18px; margin: 0 0 4px; }
+      .sub { color: #888; margin: 0 0 16px; }
+      .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0; }
+      input[type="text"], select { padding: 5px 8px; border-radius: 6px; border: 1px solid #bbb; }
+      input[type="text"] { width: 300px; }
+      button { padding: 6px 12px; border-radius: 6px; border: 1px solid #bbb; background: #f7f7f7; cursor: pointer; }
+      button:disabled { opacity: .5; cursor: default; }
+      #status { font-variant-numeric: tabular-nums; }
+      table { border-collapse: collapse; width: 100%; }
+      th, td { text-align: left; padding: 3px 8px; border-bottom: 1px solid #ddd; font-variant-numeric: tabular-nums; }
+      th { color: #555; font-weight: 600; }
+      .good { color: #18794e; } .low { color: #b45309; } .unavailable { color: #b91c1c; }
+      code { background: rgba(127,127,127,.15); padding: 1px 4px; border-radius: 4px; }
+      .note { color: #888; font-size: 12px; }
+      textarea { width: 100%; font: 12px/1.4 Consolas, monospace; border-radius: 6px; border: 1px solid #ccc; padding: 8px; background: #fafafa; color: #333; }
+    </style>
+  </head>
+  <body>
+    <h1>固定时间轴替身</h1>
+    <p class="sub">
+      分工表里的「给陈尧武固定时间轴，可先替代摄像头」。按 <code>t_ms</code> 依次发送
+      <code>vision.event</code>，服务端就能在没有摄像头、没有 MediaPipe 的情况下验证接话时序、
+      <code>seq</code> 递增与降级路径。
+    </p>
+
+    <div class="row">
+      <label>时间轴
+        <select id="preset">
+          <option value="../tests/fixtures/timeline-demo.json">内置 demo（7 条：说话/转头/低质/不可用/扩类）</option>
+        </select>
+      </label>
+      <input type="file" id="file" accept="application/json" />
+    </div>
+
+    <div class="row">
+      <label>模式
+        <select id="mode">
+          <option value="print" selected>只打印（不联网，复制帧给服务端）</option>
+          <option value="ws">连 WebSocket 直接发</option>
+        </select>
+      </label>
+      <label>WS 地址 <input type="text" id="wsurl" value="ws://127.0.0.1:5050/ws/session" /></label>
+    </div>
+
+    <div class="row">
+      <label>session_id <input type="text" id="sid" value="" placeholder="从 /api/session/bootstrap 拿到的 id" /></label>
+      <label>倍速
+        <select id="speed">
+          <option value="1">1×</option>
+          <option value="2" selected>2×</option>
+          <option value="4">4×</option>
+        </select>
+      </label>
+      <button id="play">播放</button>
+      <button id="stop" disabled>停止</button>
+    </div>
+
+    <div class="row"><span id="status">未开始</span></div>
+
+    <p class="note">
+      WS 模式会先发一条 <code>session.ready</code>（<code>audio_output=false</code>），再按时间轴发视觉事件。
+      <code>session_id</code> 必须是服务端已知的会话（先调 <code>GET /api/session/bootstrap</code>）。
+      只打印模式适合把帧直接贴进日志或导入其他调试工具。
+    </p>
+
+    <table>
+      <thead><tr><th>#</th><th>t_ms</th><th>event</th><th>quality</th><th>confidence</th><th>seq</th></tr></thead>
+      <tbody id="log"></tbody>
+    </table>
+
+    <p class="note">导出的帧（可整段复制）：</p>
+    <textarea id="dump" readonly rows="8"></textarea>
+
+    <script type="module">
+      import { createSeqCounter, toVisionFrame } from "./emit.js";
+      import { loadTimeline, playTimeline } from "./timeline.js";
+
+      const presetEl = document.getElementById("preset");
+      const fileEl = document.getElementById("file");
+      const modeEl = document.getElementById("mode");
+      const wsurlEl = document.getElementById("wsurl");
+      const sidEl = document.getElementById("sid");
+      const speedEl = document.getElementById("speed");
+      const playBtn = document.getElementById("play");
+      const stopBtn = document.getElementById("stop");
+      const statusEl = document.getElementById("status");
+      const logEl = document.getElementById("log");
+      const dumpEl = document.getElementById("dump");
+
+      let items = [];
+      let handle = null;
+      let socket = null;
+      let seq = createSeqCounter(0);
+      const emitted = [];
+
+      async function loadFrom(url) {
+        const response = await fetch(url, { cache: "no-store" });
+        if (!response.ok) throw new Error(`${response.status} ${url}`);
+        return loadTimeline(await response.json());
+      }
+
+      async function ensureItems() {
+        if (items.length) return items;
+        items = await loadFrom(presetEl.value);
+        return items;
+      }
+
+      fileEl.addEventListener("change", async () => {
+        const file = fileEl.files?.[0];
+        if (!file) return;
+        try {
+          items = loadTimeline(JSON.parse(await file.text()));
+          statusEl.textContent = `已载入 ${items.length} 条（${file.name}）`;
+        } catch (error) {
+          statusEl.textContent = "时间轴不合法：" + error.message;
+        }
+      });
+
+      function renderRow(frame, index) {
+        const row = document.createElement("tr");
+        row.innerHTML =
+          `<td>${index + 1}</td><td>${frame.t_ms}</td><td>${frame.event}</td>` +
+          `<td class="${frame.quality}">${frame.quality}</td>` +
+          `<td>${frame.confidence.toFixed(2)}</td><td>${frame.seq}</td>`;
+        logEl.append(row);
+      }
+
+      function refreshDump() {
+        dumpEl.value = emitted.map((frame) => JSON.stringify(frame)).join("\n");
+      }
+
+      playBtn.addEventListener("click", async () => {
+        playBtn.disabled = true;
+        stopBtn.disabled = false;
+        logEl.innerHTML = "";
+        emitted.length = 0;
+        seq = createSeqCounter(0);
+
+        try {
+          const source = await ensureItems();
+          const mode = modeEl.value;
+          const sessionId = sidEl.value.trim() || "S-timeline";
+
+          if (mode === "ws") {
+            if (!sessionId || sessionId === "S-timeline") {
+              throw new Error("WS 模式需要填真实的 session_id（先调 /api/session/bootstrap）");
+            }
+            socket = new WebSocket(wsurlEl.value.trim());
+            await new Promise((resolve, reject) => {
+              socket.addEventListener("open", resolve, { once: true });
+              socket.addEventListener("error", () => reject(new Error("WebSocket 连接失败")), { once: true });
+            });
+            socket.send(JSON.stringify({ v: 1, type: "session.ready", session_id: sessionId, audio_output: false }));
+            statusEl.textContent = "已连接，开始播放时间轴…";
+          } else {
+            statusEl.textContent = "只打印：不联网，下面文本框里就是该发的帧";
+          }
+
+          handle = playTimeline(source, {
+            speed: Number(speedEl.value) || 1,
+            onFrame: (item, index) => {
+              const frame = toVisionFrame(item, { sessionId, seq: seq.next() });
+              emitted.push(frame);
+              renderRow(frame, index);
+              refreshDump();
+              if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(frame));
+            },
+            onDone: () => {
+              statusEl.textContent = `播放完成：${emitted.length} 帧`;
+              playBtn.disabled = false;
+              stopBtn.disabled = true;
+            },
+          });
+        } catch (error) {
+          statusEl.textContent = "启动失败：" + error.message;
+          playBtn.disabled = false;
+          stopBtn.disabled = true;
+        }
+      });
+
+      stopBtn.addEventListener("click", () => {
+        handle?.stop();
+        handle = null;
+        socket?.close();
+        socket = null;
+        statusEl.textContent = "已停止";
+        playBtn.disabled = false;
+        stopBtn.disabled = true;
+      });
+
+      ensureItems()
+        .then((list) => {
+          statusEl.textContent = `已载入 ${list.length} 条，点播放`;
+        })
+        .catch((error) => {
+          statusEl.textContent = "载入内置时间轴失败：" + error.message;
+        });
+    </script>
+  </body>
+</html>

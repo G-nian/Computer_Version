@@ -1,0 +1,48 @@
+/**
+ * 把 signals.js + pipeline.js + worker.classic.body.js 拼成一个 classic worker 脚本。
+ *
+ * 为什么需要这一步：MediaPipe 在 Worker 里靠 importScripts 加载 wasm，
+ * 而 classic worker 不支持 ESM / 动态 import，所以我们的纯逻辑必须提前拼成经典脚本。
+ *
+ *   node vision/tools/build_worker.mjs
+ *   → vision/runtime/worker.classic.js（生成物，随仓库提交，队友不需要装 node 才能跑）
+ */
+import { readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const runtime = join(here, "..", "runtime");
+
+/** 去掉 ESM 的 export 关键字与相对 import，其余原样保留。 */
+function toClassic(file) {
+  return readFileSync(join(runtime, file), "utf8")
+    .replace(/^import\s[^;]*;\s*$/gm, "")
+    .replace(/^export\s+(?=(async\s+)?function|const|let|class)/gm, "")
+    .replace(/^export\s*\{[^}]*\};?\s*$/gm, "")
+    .trimEnd();
+}
+
+const parts = [
+  "/** 生成文件：不要直接编辑。源文件是 signals.js + pipeline.js + worker.classic.body.js */",
+  "/* eslint-disable */",
+  toClassic("signals.js"),
+  "",
+  toClassic("pipeline.js"),
+  "",
+  toClassic("worker.classic.body.js"),
+  "",
+];
+
+const out = parts.join("\n");
+const target = join(runtime, "worker.classic.js");
+writeFileSync(target, out, "utf8");
+
+const lines = out.split("\n").length;
+const leftover = /^\s*(import|export)\s/m.test(out);
+console.log(`wrote ${target}  (${lines} lines, ${(out.length / 1024).toFixed(1)} KB)`);
+if (leftover) {
+  console.error("✗ 生成结果里还有 import/export，classic worker 会直接解析失败");
+  process.exit(1);
+}
+console.log("✓ 无 import/export 残留");

@@ -254,6 +254,7 @@ function setupLivePanel() {
     interrupt: () => liveSession?.interrupt(),
     reconnect: () => connection?.open(),
     setVoice: (value) => liveSession?.setVoice(value),
+    setVoiceId: (value) => liveSession?.setVoiceId(value),
     setSceneLock: (value) => liveSession?.setSceneLock(value),
   });
 }

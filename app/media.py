@@ -1,7 +1,7 @@
 """Adapters for streaming ASR and TTS. Only the socket loop sends events."""
 
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from importlib.util import find_spec
 from os import environ
@@ -15,6 +15,10 @@ from voice import asr, tts
 class Media:
     open_asr: object = None
     synthesize: object = None
+    voices: tuple = ()                 # 可供网页选择的音色：[{"id", "name"}]
+    default_voice: str | None = None   # 默认音色 id
+    default_cloud: str | None = None   # PSYCHE_TTS_VOICE 指定的云端音色
+    cloud_voices: dict = field(default_factory=dict, repr=False)  # 音色 id → 云端音色
 
     @classmethod
     def from_environment(cls, logger):
@@ -27,30 +31,44 @@ class Media:
             except Exception:
                 logger.warning("ASR 预热失败，当前可用文字输入。")
         synthesize = None
+        voices = ()
+        default_voice = None
+        default_cloud = environ.get("PSYCHE_TTS_VOICE")
+        cloud_voices = {}
         if (environ.get("DASHSCOPE_API_KEY") and environ.get("DASHSCOPE_API_HOST")
                 and find_spec("dashscope")):
-            synthesize = partial(tts.synthesize, voice=environ.get("PSYCHE_TTS_VOICE"),
-                                 timeout_s=3, first_packet_timeout_s=3)
-        return cls(open_asr, synthesize)
+            synthesize = partial(tts.synthesize, timeout_s=3, first_packet_timeout_s=3)
+            catalog = tts.voices()
+            voices = tuple({"id": v["id"], "name": v["name"]} for v in catalog)
+            cloud_voices = {v["id"]: v["voice"] for v in catalog}
+            default_voice = next(
+                (v["id"] for v in catalog if v["voice"] == default_cloud),
+                voices[0]["id"] if voices else None,
+            )
+        return cls(open_asr, synthesize, voices, default_voice, default_cloud, cloud_voices)
+
+    def cloud_voice(self, voice_id=None):
+        """会话里选的音色 id → 云端复刻 id；没选或未知时用环境里的默认。"""
+        return self.cloud_voices.get(voice_id) or self.default_cloud
 
 
-def synthesize_reply(provider, items, style, rate, cancelled, emit):
+def synthesize_reply(provider, items, style, rate, cancelled, emit, voice=None):
     for sentence_id, text in items:
         if cancelled():
             return
         try:
-            stream_sentence(provider, sentence_id, text, style, rate, cancelled, emit)
+            stream_sentence(provider, sentence_id, text, style, rate, cancelled, emit, voice)
         except (Exception, SystemExit):
             if not cancelled():
                 emit("session.error", sentence_id=sentence_id, code="TTS_UNAVAILABLE",
                      message="语音暂不可用，已切换到字幕。", retryable=True)
 
 
-def stream_sentence(provider, sentence_id, text, style, rate, cancelled, emit):
+def stream_sentence(provider, sentence_id, text, style, rate, cancelled, emit, voice=None):
     tail = b""
     sample_rate = None
     seq = 0
-    chunks = iter(provider(text, style, cancelled, speech_rate=rate))
+    chunks = iter(provider(text, style, cancelled, speech_rate=rate, voice=voice))
 
     def publish(pcm, last):
         emit("reply.audio", sentence_id=sentence_id, seq=seq, sample_rate=sample_rate,

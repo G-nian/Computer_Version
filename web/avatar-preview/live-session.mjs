@@ -16,6 +16,7 @@ export function mount(bootstrap, send, {
   const spoken = new Set();
   const receipts = new Set();
   let audioOutput = false;
+  let voiceId = bootstrap.voice ?? null;
   let connected = false;
   let disposed = false;
   let voiceRequest = 0;
@@ -34,6 +35,7 @@ export function mount(bootstrap, send, {
   const reduce = (message) => applyFrame(view, { message });
   const message = (type, fields) => ({ ...fields, v: 1, type, session_id: bootstrap.session_id });
   const emit = (type, fields) => connected && !disposed && send(message(type, fields)) !== false;
+  const readyFields = () => ({ audio_output: audioOutput, ...(voiceId ? { voice: voiceId } : {}) });
 
   function receipt(turn, sentence, state, time = performance.now()) {
     const token = JSON.stringify([turn, sentence, state]);
@@ -234,7 +236,7 @@ export function mount(bootstrap, send, {
     applyEvent, disconnect, interrupt, getActiveTurn, emit,
     ready() {
       connected = true;
-      emit("session.ready", { audio_output: audioOutput });
+      emit("session.ready", readyFields());
       publish();
     },
     async setVoice(value) {
@@ -252,12 +254,17 @@ export function mount(bootstrap, send, {
       }
       if (disposed || request !== voiceRequest) return audioOutput;
       audioOutput = value;
-      emit("session.ready", { audio_output: audioOutput });
+      emit("session.ready", readyFields());
       if (!value && head()?.voice) {
         for (const entry of queue.values()) if (entry.voice) entry.fallback = "对白已静音，已显示字幕。";
         pump();
       }
       return audioOutput;
+    },
+    setVoiceId(value) {
+      if (!bootstrap.features.tts) return;
+      voiceId = value || null;
+      emit("session.ready", readyFields());
     },
     setSceneLock(value) { sceneLocked = value; },
     dispose() {

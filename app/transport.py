@@ -50,6 +50,7 @@ class LogicalSession:
         self.last_turn_id = None
         self.active = None
         self.inputs = {}
+        self.voice = None
         self.history = deque(maxlen=24)
         self.audio_seq = -1
         self.vision_seq = -1
@@ -142,6 +143,7 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
     asr = None
     asr_failed = False
     asr_events = SimpleQueue()
+    voice_ids = {v["id"] for v in media.voices}
 
     def send(event_type, **fields):
         ws.send(json.dumps(dict(v=1, type=event_type, session_id=session_id, **fields),
@@ -173,6 +175,7 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
                 synthesize_reply, media.synthesize, tuple(turn.pending.items()),
                 reply["voice_style"], rate, turn.cancelled.is_set,
                 partial(enqueue_audio, turn.audio, turn.cancelled.is_set),
+                media.cloud_voice(logical.voice),
             )
             if turn.audio_future is None:
                 while turn.audio_wait:
@@ -347,6 +350,14 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
                 if turn and len(heard) >= 3:
                     cancel(turn.id, "barge_in")
 
+    def select_voice(voice_id):
+        if voice_id is None:
+            return
+        if not isinstance(voice_id, str) or voice_id not in voice_ids:
+            error("INVALID_EVENT", "未知音色。")
+            return
+        logical.voice = voice_id
+
     def handle(frame):
         nonlocal audio_output
         if frame["session_id"] != logical.id:
@@ -361,6 +372,7 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
             playback(frame)
         elif kind == "session.ready":
             audio_output = frame["audio_output"] and media.synthesize is not None
+            select_voice(frame.get("voice"))
         elif kind == "input.audio":
             audio_input(frame)
         elif kind == "vision.event" and vision_enabled and frame["seq"] > logical.vision_seq:
@@ -394,6 +406,7 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
         with logical.lock:
             if logical.owner is owner:
                 audio_output = frame["audio_output"] and media.synthesize is not None
+                select_voice(frame.get("voice"))
                 begin()
         while True:
             raw = ws.receive(timeout=0.05)

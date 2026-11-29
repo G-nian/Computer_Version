@@ -100,7 +100,8 @@
         <div class="panel">
           <div class="row" style="margin-top:0">
             <h2 style="margin:0;flex:1">实时数据</h2>
-            <button id="clear">清空数据</button>
+            <span class="note" id="clearHint"></span>
+            <button id="clear" title="关闭摄像头后才能清空">清空数据</button>
           </div>
           <div class="kv" id="status">未启动</div>
           <div class="kv" id="stats"></div>
@@ -159,6 +160,7 @@
       const startBtn = document.getElementById("start");
       const stopBtn = document.getElementById("stop");
       const clearBtn = document.getElementById("clear");
+      const clearHint = document.getElementById("clearHint");
       const modeEl = document.getElementById("mode");
       const delegateEl = document.getElementById("delegate");
       const deviceEl = document.getElementById("device");
@@ -294,11 +296,15 @@
       }
 
       /**
-       * 清空本次会话产生的数据：
-       * 事件表、统计、诊断、判据、校准结论、加载阶段、采样快照。
-       * 摄像头仍在运行时保留 seq（序号回退会让服务端把后续事件当重复丢掉）。
+       * 清空本次会话产生的数据。
+       * 限制：**必须先关闭摄像头**。运行中清空会让 seq 归零，服务端会把后续事件当重复丢弃，
+       * 表面上就是"清空后页面不动了"，所以这里直接禁止。
        */
       function clearSession() {
+        if (stream) {
+          clearHint.textContent = "请先关闭摄像头";
+          return;
+        }
         logEl.innerHTML = "";
         statsEl.textContent = "";
         debugEl.textContent = "（还没收到帧）";
@@ -306,15 +312,19 @@
         stages.length = 0;
         renderStages();
         lastSample = { text: "（摄像头未打开）", at: null };
-        diagEl.textContent = stream ? describeVideo() : "（摄像头未打开）";
-        if (stream) {
-          statusEl.textContent = "运行中 · 数据已清空（seq 保留，避免服务端判为重复）";
-        } else {
-          seq = createSeqCounter(0);
-          statusEl.textContent = "未启动 · 数据已清空";
-        }
+        diagEl.textContent = "（摄像头未打开）";
+        seq = createSeqCounter(0);
+        clearHint.textContent = "";
+        statusEl.textContent = "未启动 · 数据已清空";
+      }
+
+      function syncClearButton() {
+        // 只在摄像头关闭时允许清空
+        clearBtn.disabled = Boolean(stream);
+        clearHint.textContent = stream ? "（关闭摄像头后可清空）" : "";
       }
       clearBtn.addEventListener("click", clearSession);
+      syncClearButton();
 
       startBtn.addEventListener("click", async () => {
         startBtn.disabled = true;
@@ -400,11 +410,13 @@
           modeEl.disabled = true;
           delegateEl.disabled = true;
           diagEl.textContent = describeVideo();
+          syncClearButton();
         } catch (error) {
           statusEl.textContent = "启动失败：" + error.message;
           startBtn.disabled = false;
           stream?.getTracks().forEach((t) => t.stop());
           stream = null;
+          syncClearButton();
         }
       });
 
@@ -422,6 +434,7 @@
         modeEl.disabled = false;
         delegateEl.disabled = false;
         statusEl.textContent = "已关闭摄像头（应只上报一次 unavailable，且不影响文字入口）";
+        syncClearButton();
       });
     </script>
   </body>

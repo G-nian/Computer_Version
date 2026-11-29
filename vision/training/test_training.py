@@ -1,5 +1,6 @@
 """Run: python -m unittest vision.training.test_training -v"""
 import copy
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -16,8 +17,16 @@ from .predict import predict
 
 HERE = Path(__file__).parent
 
+# 推理链路依赖 requirements-cv.txt 里的 torchvision；基础环境与 CI 只装
+# requirements.txt，缺它时跳过这两条而不是让整个套件变红。
+needs_torchvision = unittest.skipUnless(
+    importlib.util.find_spec("torchvision") is not None,
+    "需要 torchvision（pip install -r requirements-cv.txt）",
+)
+
 
 class ContractTests(unittest.TestCase):
+    @needs_torchvision
     def test_fixture_matches_contract(self):
         self.assertEqual(predict(HERE / "manifest.json", HERE / "demo.png"), json.loads((HERE / "expected.json").read_text()))
 
@@ -28,6 +37,7 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(run.stdout, "")
         self.assertIn("predict:", run.stderr)
 
+    @needs_torchvision
     def test_cli_single_json(self):
         run = subprocess.run([sys.executable, "-m", "vision.training.predict", "--manifest", str(HERE / "manifest.json"),
                               "--input", str(HERE / "demo.png")], capture_output=True, text=True, check=True)

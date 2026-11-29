@@ -21,7 +21,7 @@ python -X utf8 -m app
 | 对话模型 | 设置 `CONVERSATION_ENDPOINT`（完整的 `chat/completions` 地址）和 `CONVERSATION_MODEL`，按服务设置 `CONVERSATION_TOKEN`、`CONVERSATION_REVIEW_MODEL` 和单次请求 `CONVERSATION_TIMEOUT`。不配置时使用内置审核回复。 |
 | 语音识别 | PowerShell 中执行 `$env:VOICE_ASR_BACKEND = "fixture"` 可用固定转写走一轮。安装 [识别依赖](../wanghao/requirements-asr.txt) 并准备权重后切换为 `funasr`。预热失败时保留文字。 |
 | 语音合成 | 安装团队使用的 DashScope SDK，设置 `DASHSCOPE_API_KEY`、`DASHSCOPE_API_HOST` 和 `PSYCHE_TTS_VOICE`，或沿用语音模块配置的音色。先在 `/integration` 点击「开启语音」。服务按原字幕合成，超时会保留字幕。bootstrap 的 `voices` 列出本机 `~/.cache/voice-cloud/voices.json` 里复刻好的音色（红红/小卡/小U），`voice` 是默认值；网页换音色时重发带可选 `voice` 的 `session.ready`，只影响后续句子。 |
-| 视觉 | Flask 消费正式 `vision.event`。短时有效的嘴部或转头观察可改变回合表情。低质量、过期或关闭相机时回默认。部署真实摄像头观察器需要王杰的前端模块。 |
+| 视觉 | Flask 消费正式 `vision.event`。短时有效的嘴部或转头观察可改变回合表情。低质量、过期或关闭相机时回默认。数字人页已接上王杰的 `vision/runtime`（Flask 以 `/vision/` 静态路由提供，页面勾选「摄像头」后经 `startVision` 上报（seq 与协议头由页面补全））；MediaPipe 模型与 wasm 走 jsdelivr / googleapis CDN，Worker 起不来时自动回退主线程。 |
 | 记忆 | 在任一联调页输入「记住语速慢一点，别记今天失眠。」只保存明确授权的语速。用「修改」「撤回」更新同一条记录。模型可提出草稿，需在页面明确确认。含多个事项或授权不明的输入不会触发直接保存。 |
 
 ## 回归与展示验收

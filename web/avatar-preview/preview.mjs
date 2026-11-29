@@ -282,7 +282,17 @@ export function mount(bootstrap, send, adapters = {}) {
     },
     onTiming: (mark) => livePanel.timing(mark),
   });
-  devices = bindDevices(bootstrap, liveSession, adapters);
+  // 直接用王杰的 startVision：seq 与协议头由 devices/live-session 补。
+  // t_ms 必须取整——startVision 给的是 performance.now() 浮点数，契约要求非负整数。
+  const startVision = adapters.startVision ?? (async (video, onObservation) => {
+    const runtime = await import("/vision/runtime/index.js");
+    return runtime.startVision(
+      video,
+      (observation) => onObservation({ ...observation, t_ms: Math.round(observation.t_ms) }),
+      { onError: (message) => console.warn("视觉运行时：", message) },
+    );
+  });
+  devices = bindDevices(bootstrap, liveSession, { ...adapters, startVision });
   render();
   return liveSession;
 }

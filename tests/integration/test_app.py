@@ -144,6 +144,20 @@ def test_avatar_routes_share_the_session_cookie(app, tmp_path):
     assert client.get("/integration").status_code == 200
 
 
+def test_vision_runtime_is_served(app):
+    client = app.test_client()
+    client.get("/")
+    runtime = client.get("/vision/runtime/index.js")
+    assert runtime.status_code == 200
+    assert runtime.headers["Content-Type"].startswith("text/javascript")
+    assert b"startVision" in runtime.data
+    worker = client.get("/vision/runtime/worker.classic.js")
+    assert worker.status_code == 200
+    assert worker.headers["Content-Type"].startswith("text/javascript")
+    assert client.get("/vision/runtime/missing.js").status_code == 404
+    assert client.get("/vision/runtime/..%2f..%2fapp%2f__init__.py").status_code == 404
+
+
 def test_text_receipt_duplicate_and_reconnect(app, origin):
     client = app.test_client()
     client.get("/")

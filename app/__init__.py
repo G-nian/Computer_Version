@@ -128,6 +128,13 @@ def create_app(config=None):
     def browser_audio(name):
         return send_from_directory(ROOT / "wanghao" / "web" / "audio", name)
 
+    @app.get("/vision/<path:name>")
+    def vision_asset(name):
+        # 王杰的浏览器侧运行时。显式 MIME：Windows 的注册表会让 .js 猜成 text/plain。
+        mimetype = ("text/javascript" if name.endswith((".js", ".mjs"))
+                    else "application/wasm" if name.endswith(".wasm") else None)
+        return send_from_directory(ROOT / "vision", name, mimetype=mimetype)
+
     @app.get("/health")
     def health():
         return {"status": "ok", "v": 1}

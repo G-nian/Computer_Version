@@ -55,6 +55,8 @@ class LogicalSession:
         self.audio_seq = -1
         self.vision_seq = -1
         self.vision_at = 0.0
+        # 最近几帧视觉判据，只作为下一轮对话的弱线索；不落库、不回传页面。
+        self.observations = deque(maxlen=8)
 
     def stop_turn(self):
         if self.active is not None:
@@ -66,9 +68,13 @@ class LogicalSession:
             self.active = None
 
     def context(self, turn_id, input_id=None):
+        now = monotonic()
         return {
             "user_id": self.user_id, "session_id": self.id, "turn_id": turn_id,
             "input_id": input_id, "background": {}, "history": list(self.history),
+            # 只带最近 12 秒的判据，避免很久以前的画面影响这一轮。
+            "observations": [dict(item) for item in self.observations
+                             if now - item["at"] <= 12 and item["event"] != "unavailable"],
         }
 
 
@@ -380,6 +386,14 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
             usable = (frame["quality"] == "good" and frame["confidence"] >= 0.5
                       and frame["event"] in {"mouth_motion", "head_turn"})
             logical.vision_at = monotonic() if usable else 0.0
+            summary = {"event": frame["event"], "quality": frame["quality"],
+                       "confidence": frame["confidence"], "at": monotonic()}
+            # 训练侧分类器的标签（若已接入）随帧带上；缺省时只有行为判据。
+            if frame.get("labels"):
+                summary["labels"] = [dict(item) for item in frame["labels"][:8]]
+            if frame.get("model_version"):
+                summary["model_version"] = frame["model_version"]
+            logical.observations.append(summary)
 
     try:
         raw = ws.receive(timeout=5)

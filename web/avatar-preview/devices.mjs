@@ -34,6 +34,20 @@ export function bindDevices(bootstrap, session, { startCapture, startVision }) {
     observe({ t_ms: Math.round(performance.now()), event: "unavailable", quality: "unavailable", confidence: 0 });
   }
 
+  function announce(state, message = "") {
+    video.dispatchEvent(new CustomEvent("camera-state", { detail: { state, message } }));
+  }
+
+  // 权限/硬件问题与模型、CDN 问题要分开说，否则离线演示时会被误导去重装驱动。
+  function cameraFailure(error) {
+    if (error?.name === "NotAllowedError" || error?.name === "SecurityError") {
+      return "摄像头权限被拒绝，可在地址栏重新允许，仍可继续对话。";
+    }
+    if (error?.name === "NotFoundError") return "没有找到可用摄像头，仍可继续对话。";
+    if (error?.name === "NotReadableError") return "摄像头被其他程序占用，仍可继续对话。";
+    return "视觉模块未能启动（模型或网络），仍可继续对话。";
+  }
+
   function stopCamera() {
     stopVision?.();
     stopVision = undefined;
@@ -78,9 +92,11 @@ export function bindDevices(bootstrap, session, { startCapture, startVision }) {
     reason = undefined;
     if (!camera.checked) {
       cameraUnavailable();
+      announce("off");
       updateStatus();
       return;
     }
+    announce("starting");
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: true });
       if (request !== cameraRequest) return stream.getTracks().forEach((track) => track.stop());
@@ -91,21 +107,24 @@ export function bindDevices(bootstrap, session, { startCapture, startVision }) {
       const stop = await startVision(video, observe);
       if (request !== cameraRequest) return stop();
       stopVision = stop;
+      announce("on");
       for (const track of stream.getVideoTracks()) {
         track.addEventListener("ended", () => {
           if (request !== cameraRequest) return;
           camera.checked = false;
           stopCamera();
           cameraUnavailable();
+          announce("off", "摄像头已断开，可重新勾选。");
           updateStatus();
         }, { signal: listeners.signal });
       }
-    } catch {
+    } catch (error) {
       if (request !== cameraRequest) return;
       camera.checked = false;
       stopCamera();
       cameraUnavailable();
-      reason = "摄像头不可用，仍可继续对话。";
+      reason = cameraFailure(error);
+      announce("error", reason);
     }
     updateStatus();
   }, { signal: listeners.signal });
@@ -119,6 +138,7 @@ export function bindDevices(bootstrap, session, { startCapture, startVision }) {
       listeners.abort();
       stopCapture?.();
       stopCamera();
+      announce("off");
     },
   };
 }

@@ -89,7 +89,7 @@ def _validate_policy(policy):
         raise ValueError("intent 配置与协议不一致")
     if set(policy.get("voice_styles", ())) != {"neutral", "gentle", "practice", "check_in"}:
         raise ValueError("voice_style 配置与协议不一致")
-    if not (1 <= policy.get("max_sentences", 0) <= 2
+    if not (1 <= policy.get("max_sentences", 0) <= 4
             and policy.get("max_clarifications") == 1
             and 1 <= policy.get("max_chars_per_sentence", 0) <= 200):
         raise ValueError("规则长度与短句协议不一致")
@@ -342,7 +342,7 @@ def _norm(text):
 def _current_history(ctx, text):
     # Flask supplies only final user turns and ended/shown assistant sentences.
     history = [{"role": h["role"], "text": h["text"]}
-               for h in ctx.get("history", [])[-8:]
+               for h in ctx.get("history", [])[-12:]
                if isinstance(h, dict) and h.get("role") in ("user", "assistant")
                and isinstance(h.get("text"), str) and h["text"].strip()]
     if history and history[-1] == {"role": "user", "text": text}:
@@ -628,6 +628,49 @@ def _fallback(route, text, memories, readable=True, history=()):
     return _reply("listen", "gentle", "我在听。", "你愿意再说一点吗？")
 
 
+def _observation_context(ctx):
+    """把最近的视觉判据压成弱线索；没有摄像头时返回空对象。
+
+    只给行为层面的事实（有没有嘴部活动、头部是否转动、画面质量、模型标签），
+    不在这里推断情绪或病名；生成与审核两侧都按“弱线索”对待。
+    """
+    items = ctx.get("observations")
+    if not isinstance(items, list) or not items:
+        return {}
+    events, labels, model_version, quality = {}, {}, None, None
+    for item in items[-8:]:
+        if not isinstance(item, dict):
+            continue
+        event = item.get("event")
+        if isinstance(event, str):
+            events[event] = events.get(event, 0) + 1
+        if isinstance(item.get("quality"), str):
+            quality = item["quality"]
+        for label in item.get("labels") or ():
+            if not isinstance(label, dict) or not isinstance(label.get("label_id"), str):
+                continue
+            score = label.get("score")
+            if not isinstance(score, (int, float)) or isinstance(score, bool):
+                continue
+            key = label["label_id"][:32]
+            labels[key] = max(labels.get(key, 0.0), round(float(score), 3))
+        if isinstance(item.get("model_version"), str):
+            model_version = item["model_version"][:64]
+    summary = {}
+    if events:
+        summary["face_events"] = events
+    if quality:
+        summary["camera_quality"] = quality
+    if labels:
+        summary["expression_labels"] = [
+            {"label_id": key, "score": score}
+            for key, score in sorted(labels.items(), key=lambda pair: pair[1], reverse=True)[:3]
+        ]
+        if model_version:
+            summary["model_version"] = model_version
+    return summary
+
+
 def _select_memories(memories, text):
     # Character bigrams handle Chinese without an extra segmentation dependency.
     query = _norm(text)
@@ -704,6 +747,14 @@ def _candidate_result(runtime, context, fallback, cancelled):
         candidate = runtime.generate(context)
         _checkpoint(cancelled)
         if _invalid_candidate(candidate, runtime.policy):
+            # 模型偶尔会多问一句或超长；给一次按格式重写的机会，避免直接退回固定短句。
+            candidate = runtime.generate({
+                **context,
+                "correction": "上一版不符合输出约束：只能 2–3 句，每句不超过 60 字，"
+                              "整轮最多一个问句。请只输出修正后的 JSON。",
+            })
+            _checkpoint(cancelled)
+        if _invalid_candidate(candidate, runtime.policy):
             return fallback, "invalid_structure"
         if _hard_violation(candidate):
             return fallback, "hard_boundary"
@@ -744,6 +795,7 @@ def respond(ctx, text: str, cancelled) -> ApprovedReply:
     if route in ("listen", "practice", "clarify"):
         context = {"text": text, "route": route, "history": history,
                    "memories": _select_memories(memories, text),
+                   "observations": _observation_context(ctx),
                    "background": {"speech_rate": _resolved_rate(ctx, text, memories)}}
         outcome, reason = _candidate_result(runtime, context, fallback, cancelled)
     # Approved safety text is validated at startup; everything else passes the

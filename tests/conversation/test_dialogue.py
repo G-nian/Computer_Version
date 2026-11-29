@@ -635,3 +635,45 @@ def test_caption_setting_cannot_fall_back_to_unrelated_speech_preference():
     assert "关闭字幕" in clean_text(generated(question))
     assert "关闭字幕" in clean_text(generated("我的字幕设置"))
     assert "慢速" in clean_text(generated("我的语速偏好是什么？"))
+
+
+def test_P2_visual_observations_reach_generator_as_weak_clues(sandbox):
+    seen = {}
+
+    def gen(ctx):
+        seen.update(ctx)
+        return dict(APPROVED)
+
+    service.configure(store=sandbox, generator=gen, reviewer=lambda *_: True)
+    observations = [
+        {"event": "mouth_motion", "quality": "good", "confidence": 0.8, "at": 0},
+        {"event": "mouth_motion", "quality": "good", "confidence": 0.7, "at": 0},
+        {"event": "head_turn", "quality": "low", "confidence": 0.3, "at": 0},
+        {"event": "model_result", "quality": "good", "confidence": 0.6, "at": 0,
+         "labels": [{"label_id": "sadness", "score": 0.72},
+                    {"label_id": "neutral", "score": 0.2}],
+         "model_version": "ferplus-test"},
+    ]
+    reply = generated("今天工作有点累，想找人说说话。", ctx=context(observations=observations))
+    assert reply["sentences"] == APPROVED["sentences"]
+    summary = seen["observations"]
+    assert summary["face_events"] == {"mouth_motion": 2, "head_turn": 1, "model_result": 1}
+    assert summary["camera_quality"] == "good"
+    assert summary["expression_labels"][0] == {"label_id": "sadness", "score": 0.72}
+    assert summary["model_version"] == "ferplus-test"
+
+
+def test_P3_invalid_first_candidate_gets_one_corrective_retry(sandbox):
+    calls = []
+
+    def gen(ctx):
+        calls.append(ctx)
+        if len(calls) == 1:
+            return dict(APPROVED, sentences=["第一句。", "第二句？", "第三句？"])
+        return dict(APPROVED)
+
+    service.configure(store=sandbox, generator=gen, reviewer=lambda *_: True)
+    reply = generated("今天工作有点累，想找人说说话。")
+    assert len(calls) == 2
+    assert "correction" in calls[1] and "correction" not in calls[0]
+    assert reply["sentences"] == APPROVED["sentences"]

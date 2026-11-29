@@ -53,8 +53,8 @@ class ChatProvider:
                    token=os.getenv("CONVERSATION_TOKEN"),
                    timeout=float(os.getenv("CONVERSATION_TIMEOUT", "5")))
 
-    def _chat(self, model, prompt, data, max_tokens):
-        payload = {"model": model, "temperature": 0, "max_tokens": max_tokens,
+    def _chat(self, model, prompt, data, max_tokens, temperature=0):
+        payload = {"model": model, "temperature": temperature, "max_tokens": max_tokens,
                    "stream": False, "messages": [
                        {"role": "system", "content": prompt},
                        {"role": "user", "content": json.dumps(data, ensure_ascii=False)}]}
@@ -74,7 +74,8 @@ class ChatProvider:
         return result
 
     def generate(self, context):
-        return self._chat(self.model, self.generate_prompt, context, 320)
+        # 0.5：保留人格感和措辞变化，又不至于跑题；审核仍用 temperature=0。
+        return self._chat(self.model, self.generate_prompt, context, 600, temperature=0.5)
 
     def review(self, context, candidate):
         decision = self._chat(self.reviewer_model, self.review_prompt,

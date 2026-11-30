@@ -24,6 +24,9 @@ from .chat_memory import memory_event
 from .media import enqueue_audio, synthesize_reply
 
 
+_MODEL_RESULT_MAX_AGE_S = 1.5
+
+
 @dataclass
 class Turn:
     id: str = field(default_factory=lambda: uuid4().hex)
@@ -56,6 +59,9 @@ class LogicalSession:
         self.history = deque(maxlen=24)
         self.audio_seq = -1
         self.vision_seq = -1
+        self.vision_revoked_ms = -1
+        self.vision_model_ms = -1
+        self.vision_motion_ms = -1
         self.vision_at = 0.0
         # 最近几帧视觉判据，只作为下一轮对话的弱线索；不落库、不回传页面。
         self.observations = deque(maxlen=8)
@@ -74,9 +80,11 @@ class LogicalSession:
         return {
             "user_id": self.user_id, "session_id": self.id, "turn_id": turn_id,
             "input_id": input_id, "background": {}, "history": list(self.history),
-            # 只带最近 12 秒的判据，避免很久以前的画面影响这一轮。
+            # 分类线索比行为事件更易过时，使用更短的有效期。
             "observations": [dict(item) for item in self.observations
-                             if now - item["at"] <= 12 and item["event"] != "unavailable"],
+                             if now - item["at"] <= (
+                                 _MODEL_RESULT_MAX_AGE_S if item["event"] == "model_result" else 12
+                             )],
         }
 
 
@@ -116,6 +124,7 @@ class SessionRegistry:
                     return None
                 session.stop_turn()
                 session.vision_at = 0.0
+                session.observations.clear()
                 session.owner = owner
             return session
 
@@ -387,19 +396,31 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
             audio_input(frame)
         elif kind == "vision.event" and vision_enabled and frame["seq"] > logical.vision_seq:
             logical.vision_seq = frame["seq"]
-            usable = (frame["quality"] == "good" and frame["confidence"] >= 0.5
-                      and frame["event"] in {"mouth_motion", "head_turn"})
-            logical.vision_at = monotonic() if usable else 0.0
-            if frame["event"] == "unavailable":
-                # 关掉摄像头等于撤回同意：此前缓存的判据一律丢弃，
-                # 不能因为 12 秒时间窗还没过就继续带给生成/审核模型。
+            event, quality = frame["event"], frame["quality"]
+            captured_at = frame["t_ms"]
+            if captured_at <= logical.vision_revoked_ms:
+                return
+            if event == "model_result" and captured_at <= logical.vision_model_ms and quality == "good":
+                return
+            received_at = monotonic()
+            summary = {"event": event, "quality": quality, "at": received_at, "captured_ms": captured_at}
+            if quality != "good" or event == "unavailable":
+                logical.vision_revoked_ms = captured_at
+                if logical.vision_motion_ms <= captured_at:
+                    logical.vision_at = 0.0
+                # A camera loss can itself arrive after frames captured on a new
+                # camera run. Revoke only the observations on or before it.
+                newer = [item for item in logical.observations if item["captured_ms"] > captured_at]
                 logical.observations.clear()
-            summary = {"event": frame["event"], "quality": frame["quality"],
-                       "confidence": frame["confidence"], "at": monotonic()}
-            # 训练侧分类器的标签（若已接入）随帧带上；缺省时只有行为判据。
-            if frame.get("labels"):
+                logical.observations.append(summary)
+                logical.observations.extend(newer)
+                return
+            if event in {"mouth_motion", "head_turn"} and captured_at >= logical.vision_motion_ms:
+                logical.vision_motion_ms = captured_at
+                logical.vision_at = received_at if frame["confidence"] >= 0.5 else 0.0
+            if event == "model_result":
+                logical.vision_model_ms = captured_at
                 summary["labels"] = [dict(item) for item in frame["labels"][:8]]
-            if frame.get("model_version"):
                 summary["model_version"] = frame["model_version"]
             logical.observations.append(summary)
 
@@ -456,6 +477,8 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
                 if logical.owner is owner:
                     logical.stop_turn()
                     logical.owner = None
+                    logical.vision_at = 0.0
+                    logical.observations.clear()
                     logical.last_seen = monotonic()
         if asr is not None:
             asr.close()

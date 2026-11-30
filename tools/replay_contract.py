@@ -75,6 +75,8 @@ def validate_message(source, message, catalog):
             raise ValueError("unavailable vision must report unavailable quality and zero confidence")
         if message["event"] == "model_result" and not (message.get("model_version") and message.get("labels")):
             raise ValueError("model_result requires model_version and labels")
+        if "classification_status" in message and message["event"] != "model_result":
+            raise ValueError("classification_status belongs to model_result")
 
 
 def expected_handling(message, cancelled):

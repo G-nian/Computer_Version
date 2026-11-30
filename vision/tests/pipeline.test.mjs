@@ -87,10 +87,13 @@ test("pipeline.pushModelResult 透传并遵守契约", () => {
   const pipeline = createPipeline({ onObservation: (o) => seen.push(o) });
   const observation = pipeline.pushModelResult({
     t_ms: 120,
-    labels: [{ label_id: "smile", score: 0.77 }],
+    labels: [{ label_id: "smile", score: 0.4999 }],
     model_version: "face8-v1@sha256:abc",
+    classification_status: "unknown",
   });
   assert.equal(observation.event, "model_result");
+  assert.equal(observation.labels[0].score, 0.4999);
+  assert.equal(observation.classification_status, "unknown");
   assert.equal(seen.length, 1);
   assert.throws(() => pipeline.pushModelResult({ t_ms: 1, labels: [], model_version: "x" }));
 });

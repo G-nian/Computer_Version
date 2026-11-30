@@ -60,6 +60,12 @@
         "model_result"
       ]
     },
+    "classification_status": {
+      "enum": [
+        "ok",
+        "unknown"
+      ]
+    },
     "voice_style": {
       "enum": [
         "neutral",
@@ -169,7 +175,8 @@
       },
       "optional": {
         "labels": "labels",
-        "model_version": "string"
+        "model_version": "string",
+        "classification_status": "classification_status"
       }
     },
     "transcript": {

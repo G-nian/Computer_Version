@@ -78,13 +78,22 @@ def metrics(truth, predictions, ids):
                 zero_division=0, macro_average="all declared labels including zero-support labels")
 
 
+WEAK_CANDIDATE_MIN_SCORE = 0.4
+
+
 def result(probabilities, manifest):
     if len(probabilities) != len(manifest["label_order"]):
         raise ValueError("Output dimension does not match labels")
     if any(not math.isfinite(x) or not 0 <= x <= 1 for x in probabilities):
         raise ValueError("Invalid model probabilities")
     best = max(range(len(probabilities)), key=probabilities.__getitem__)
-    known = probabilities[best] >= manifest["threshold"]
-    return dict(schema_version=1, model_version=manifest["model_version"],
-                label_version=manifest["label_version"], status="ok" if known else "unknown",
-                labels=[dict(label_id=manifest["label_order"][best], score=probabilities[best])] if known else [])
+    score = probabilities[best]
+    unique = sum(value == score for value in probabilities) == 1
+    confirmed = unique and score >= manifest["threshold"]
+    label = {"label_id": manifest["label_order"][best], "score": score}
+    prediction = dict(schema_version=1, model_version=manifest["model_version"],
+                      label_version=manifest["label_version"], status="ok" if confirmed else "unknown",
+                      labels=[label] if confirmed else [])
+    if unique and not confirmed and score >= WEAK_CANDIDATE_MIN_SCORE:
+        prediction["candidate"] = label
+    return prediction

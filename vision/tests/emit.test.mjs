@@ -36,12 +36,14 @@ test("toVisionFrame 保留 labels 与 model_version", () => {
       confidence: 0.83,
       labels: [{ label_id: "fixture_action", score: 0.83 }],
       model_version: "fixture-v1",
+      classification_status: "unknown",
     },
     { sessionId: "S3", seq: 1 }
   );
   assert.equal(frame.event, "model_result");
   assert.equal(frame.model_version, "fixture-v1");
   assert.equal(frame.labels.length, 1);
+  assert.equal(frame.classification_status, "unknown");
 });
 
 test("unavailable 必须 quality=unavailable 且 confidence=0", () => {

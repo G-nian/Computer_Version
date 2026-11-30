@@ -33,14 +33,16 @@ def load_bundle(manifest_path, device="cpu"):
 
 def predict(manifest_path, input_path, device="cpu"):
     manifest = read_json(manifest_path)
-    # Even a fixture validates that the input is a readable image.
-    tensor = image_tensor(input_path)
     if manifest.get("kind") == "fixture":
         if manifest.get("model_version") != "fixture-only":
             raise ValueError("Fixture must identify itself as fixture-only")
+        from PIL import Image
+        with Image.open(input_path) as image:
+            image.load()
         return dict(schema_version=1, model_version="fixture-only", label_version=manifest["label_version"],
                     status="unknown", labels=[])
     import torch
+    tensor = image_tensor(input_path)
     manifest, model = load_bundle(manifest_path, device)
     with torch.inference_mode():
         probabilities = model(tensor.unsqueeze(0).to(device)).softmax(1)[0].cpu().tolist()

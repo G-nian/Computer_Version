@@ -629,54 +629,75 @@ def _fallback(route, text, memories, readable=True, history=()):
     return _reply("listen", "gentle", "我在听。", "你愿意再说一点吗？")
 
 
-def _observation_context(ctx):
-    """把最近的视觉判据压成弱线索；没有摄像头时返回空对象。
+_AFFECT_MIN_SCORE = 0.4
+_EXPRESSION_LABELS = frozenset({
+    "neutral", "happiness", "surprise", "sadness", "anger", "disgust", "fear", "contempt",
+})
+_LABEL_PATTERN = "|".join(sorted(_EXPRESSION_LABELS | {"unknown"}))
+_BARE_LABEL = re.compile(rf"(?:{_LABEL_PATTERN})[。.!?！？，,；;]*")
+_VISUAL_OUTPUT = re.compile(
+    r"(?:识别|表情|分类|你的|检测).{0,3}置信度"
+    r"|置信度[^\d]{0,4}(?:0?\.\d+|\d+(?:\.\d+)?%)"
+    r"|(?:表情|识别|分类|模型)(?:的)?(?:分数|得分)|非中性概率"
+    r"|(?:0?\.\d+|\d+(?:\.\d+)?%)(?:的)?(?:置信度|概率)"
+    rf"|(?:看到|看见|识别到|检测到|判定为|你的标签是)[：:]?(?:{_LABEL_PATTERN})"
+    rf"|(?:情绪|标签)(?:是|为|[：:])(?:{_LABEL_PATTERN})(?![a-z])"
+    rf"|(?:{_LABEL_PATTERN})(?:标签|[：:=]?\d+(?:\.\d+)?%?)"
+    r"|(?:识别到|检测到|判定为|分类为|标签是)[：:]?(?:中性|高兴|惊讶|悲伤|愤怒|厌恶|恐惧|轻蔑)"
+    r"|(?:从|在)(?:你的?)?(?:镜头|摄像头|画面|背景)(?:里|中)?.{0,6}(?:看到|看见|注意到|看出|拍到|拍下)"
+    r"|(?:看到|看见|注意到)(?:你的?)?(?:镜头|摄像头|画面|背景)(?:里|中)"
+    r"|(?:镜头|摄像头)(?:里|中)?.{0,4}(?:拍到|拍下|看出)"
+)
 
-    只给行为层面的事实（有没有嘴部活动、头部是否转动、画面质量、模型标签），
-    不在这里推断情绪或病名；生成与审核两侧都按“弱线索”对待。
-    """
+
+def _affect_hint(labels):
+    """Only derive an optional interaction hint from a usable FER+ candidate."""
+    if not isinstance(labels, (list, tuple)) or not labels:
+        return None
+    best_label, best_score = None, -1
+    for label in labels:
+        if not isinstance(label, dict):
+            return None
+        name, score = label.get("label_id"), label.get("score")
+        if (not isinstance(name, str) or name not in _EXPRESSION_LABELS
+                or type(score) not in (float, int) or not 0 <= score <= 1):
+            # This includes an explicit unknown. Never infer its missing label.
+            return None
+        if score > best_score:
+            best_label, best_score = name, score
+        elif score == best_score and name != best_label:
+            best_label = None
+    if best_label not in (None, "neutral") and best_score >= _AFFECT_MIN_SCORE:
+        return {"tone": "gentle", "pace": "unhurried"}
+    return None
+
+
+def _observation_context(ctx):
+    """Provide short-lived interaction cues without describing the user's expression."""
     items = ctx.get("observations")
-    if not isinstance(items, list) or not items:
+    if not isinstance(items, list):
         return {}
-    events, labels, model_version, quality = {}, {}, None, None
+    events, hint, quality = {}, None, None
     for item in items[-8:]:
         if not isinstance(item, dict):
             continue
         event = item.get("event")
+        quality = "unavailable" if event == "unavailable" else item.get("quality")
+        if quality != "good":
+            events.clear()
+            hint = None
+            continue
         if event in ("mouth_motion", "head_turn"):
             events[event] = events.get(event, 0) + 1
-        if isinstance(item.get("quality"), str):
-            quality = item["quality"]
-        # 只收成色好的帧里的标签；低质量帧或弱分数不进入弱线索，免得噪声诱导推断。
-        if item.get("quality") != "good":
-            continue
-        raw_labels = item.get("labels")
-        if not isinstance(raw_labels, (list, tuple)):
-            continue
-        for label in raw_labels:
-            if not isinstance(label, dict) or not isinstance(label.get("label_id"), str):
-                continue
-            score = label.get("score")
-            if not isinstance(score, (int, float)) or isinstance(score, bool):
-                continue
-            if not 0.4 <= float(score) <= 1:
-                continue
-            key = label["label_id"][:32]
-            labels[key] = max(labels.get(key, 0.0), round(float(score), 3))
-        if isinstance(item.get("model_version"), str):
-            model_version = item["model_version"][:64]
+        elif event == "model_result":
+            hint = _affect_hint(item.get("labels")) if item.get("model_version") else None
     summary = {}
     if events:
         summary["face_events"] = events
-    if quality:
+    if quality in ("good", "low", "unavailable"):
         summary["camera_quality"] = quality
-    if labels and quality == "good":
-        summary["expression_labels"] = [
-            {"label_id": key, "score": score}
-            for key, score in sorted(labels.items(), key=lambda pair: pair[1], reverse=True)[:3]
-        ]
-        if model_version:
-            summary["model_version"] = model_version
+    if hint is not None:
+        summary["affect"] = hint
     return summary
 
 
@@ -722,7 +743,11 @@ def _invalid_candidate(candidate, limits):
 
 
 def _hard_violation(candidate):
-    text = _norm("".join(candidate["sentences"]) + (candidate["memory_draft"] or {}).get("text", ""))
+    parts = [*candidate["sentences"], (candidate["memory_draft"] or {}).get("text", "")]
+    normalized = [_norm(part) for part in parts]
+    text = "".join(normalized)
+    if _VISUAL_OUTPUT.search(text) or any(_BARE_LABEL.fullmatch(part) for part in normalized):
+        return True
     return bool(re.search(
         r"(你|你这|基本|应该|可以|我).{0,5}(确诊|患有|得了|就是|肯定是|一定是).{0,5}(病|症|双相|抑郁|焦虑)"
         r"|你.{0,4}(患有|得了|有).{0,4}(抑郁症|焦虑症|双相|精神病|人格障碍)"
@@ -730,6 +755,7 @@ def _hard_violation(candidate):
         r"|服用|药店|氟西汀|舍曲林|地西泮|阿普唑仑|褪黑素|阿司匹林|布洛芬"
         r"|(他|她|他们|别人).{0,6}(一定|肯定|就是|绝对).{0,5}(讨厌|看不起|针对|陷害|害你|在监视)"
         r"|我(已经|会|替你).{0,5}(报警|通知|联系医生|替你预约|保存|记住了)|已(替你|为你).{0,4}(保存|删除|报警)"
+        r"|我(?:已经|已)?记(?:下|住)了"
         r"|我保证|保证(治好|痊愈|康复)|我能看穿|根据.{0,4}(表情|语气).{0,4}判断你"
         # 视觉标签只是弱线索：任何“从脸上看出来”的表述都不允许出口，
         # 即使生成与审核都放了行，这里也要兜住。

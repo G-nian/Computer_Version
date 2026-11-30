@@ -1,6 +1,5 @@
 """Run: python -m unittest vision.training.test_training -v"""
 import copy
-import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -17,16 +16,7 @@ from .predict import predict
 
 HERE = Path(__file__).parent
 
-# 推理链路依赖 requirements-cv.txt 里的 torchvision；基础环境与 CI 只装
-# requirements.txt，缺它时跳过这两条而不是让整个套件变红。
-needs_torchvision = unittest.skipUnless(
-    importlib.util.find_spec("torchvision") is not None,
-    "需要 torchvision（pip install -r requirements-cv.txt）",
-)
-
-
 class ContractTests(unittest.TestCase):
-    @needs_torchvision
     def test_fixture_matches_contract(self):
         self.assertEqual(predict(HERE / "manifest.json", HERE / "demo.png"), json.loads((HERE / "expected.json").read_text()))
 
@@ -37,7 +27,6 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(run.stdout, "")
         self.assertIn("predict:", run.stderr)
 
-    @needs_torchvision
     def test_cli_single_json(self):
         run = subprocess.run([sys.executable, "-m", "vision.training.predict", "--manifest", str(HERE / "manifest.json"),
                               "--input", str(HERE / "demo.png")], capture_output=True, text=True, check=True)
@@ -50,6 +39,33 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(result([0.3, 0.7], manifest)["status"], "unknown")
         with self.assertRaises(ValueError):
             result([float("nan"), 0.5], manifest)
+
+    def test_candidate_and_classification_have_separate_thresholds(self):
+        manifest = dict(model_version="test", label_version="v1", threshold=0.5,
+                        label_order=["sadness", "neutral", "surprise"])
+        for score, status, has_candidate in [
+            (0.3999, "unknown", False), (0.4, "unknown", True),
+            (0.4999, "unknown", True), (0.5, "ok", False),
+        ]:
+            with self.subTest(score=score):
+                prediction = result([score, (1 - score) / 2, (1 - score) / 2], manifest)
+                label = {"label_id": "sadness", "score": score}
+                self.assertEqual(prediction["status"], status)
+                self.assertEqual(prediction["labels"], [label] if status == "ok" else [])
+                if has_candidate:
+                    self.assertEqual(prediction["candidate"], label)
+                else:
+                    self.assertNotIn("candidate", prediction)
+
+    def test_tied_leaders_abstain_even_at_classification_threshold(self):
+        manifest = dict(model_version="test", label_version="v1", threshold=0.5,
+                        label_order=["neutral", "sadness", "surprise"])
+        for scores in ([0.4, 0.4, 0.2], [0.5, 0.5, 0.0]):
+            with self.subTest(scores=scores):
+                prediction = result(scores, manifest)
+                self.assertEqual(prediction["status"], "unknown")
+                self.assertEqual(prediction["labels"], [])
+                self.assertNotIn("candidate", prediction)
 
     def test_metrics_known_values(self):
         report = metrics(["a", "a", "b", "b"], ["a", "b", "b", "b"], ["a", "b"])

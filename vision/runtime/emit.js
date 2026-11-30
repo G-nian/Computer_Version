@@ -30,7 +30,7 @@ export function createSeqCounter(start = 0) {
 }
 
 /**
- * @param {{t_ms:number,event:string,quality:string,confidence:number,labels?:object[],model_version?:string}} observation
+ * @param {{t_ms:number,event:string,quality:string,confidence:number,labels?:object[],model_version?:string,classification_status?:string}} observation
  * @param {{sessionId:string, seq:number, v?:number}} context
  */
 export function toVisionFrame(observation, context) {
@@ -46,6 +46,7 @@ export function toVisionFrame(observation, context) {
   };
   if (observation.labels !== undefined) frame.labels = observation.labels;
   if (observation.model_version !== undefined) frame.model_version = observation.model_version;
+  if (observation.classification_status !== undefined) frame.classification_status = observation.classification_status;
   return assertVisionFrame(frame);
 }
 
@@ -65,6 +66,10 @@ export function assertVisionFrame(frame) {
   if (!VISION_EVENTS.has(frame.event)) fail(`event 不在枚举内: ${frame.event}`);
   if (!QUALITIES.has(frame.quality)) fail(`quality 不在枚举内: ${frame.quality}`);
   if (!Number.isFinite(frame.confidence) || frame.confidence < 0 || frame.confidence > 1) fail("confidence 必须在 0..1");
+  if (frame.classification_status !== undefined &&
+      (frame.event !== "model_result" || !["ok", "unknown"].includes(frame.classification_status))) {
+    fail("classification_status 仅用于 model_result，取 ok 或 unknown");
+  }
   if (frame.event === "unavailable") {
     if (frame.quality !== "unavailable") fail("unavailable 事件的 quality 必须为 unavailable");
     if (frame.confidence !== 0) fail("unavailable 事件的 confidence 必须为 0");

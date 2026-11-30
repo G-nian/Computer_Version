@@ -252,6 +252,6 @@ test("tracker.pushModelResult 强制 model_version 与非空 labels", () => {
   });
   assert.equal(observation.event, "model_result");
   assert.equal(observation.model_version, "face8-v2@sha256:abc");
-  assert.deepEqual(observation.labels, [{ label_id: "smile", score: 0.912 }]);
-  assert.equal(observation.confidence, 0.912);
+  assert.deepEqual(observation.labels, [{ label_id: "smile", score: 0.9123 }]);
+  assert.equal(observation.confidence, 0.9123);
 });

@@ -2,7 +2,7 @@
 // 其它事件直接相减（clock.js 只在模块加载时取一次原点）。
 import { nowMs } from "/wanghao/web/audio/clock.js";
 
-export function bindDevices(bootstrap, session, { startCapture, startVision }) {
+export function bindDevices(bootstrap, session, { startCapture, startVision, onVisionObservation }) {
   const microphone = document.querySelector("#microphone");
   const camera = document.querySelector("#camera");
   const status = document.querySelector("#device-status");
@@ -37,7 +37,8 @@ export function bindDevices(bootstrap, session, { startCapture, startVision }) {
     }
   }
 
-  function cameraUnavailable() {
+  function cameraUnavailable(force = false) {
+    if (force) unavailable = false;
     observe({ t_ms: nowMs(), event: "unavailable", quality: "unavailable", confidence: 0 });
   }
 
@@ -98,7 +99,7 @@ export function bindDevices(bootstrap, session, { startCapture, startVision }) {
     stopCamera();
     reason = undefined;
     if (!camera.checked) {
-      cameraUnavailable();
+      cameraUnavailable(true);
       announce("off");
       updateStatus();
       return;
@@ -111,16 +112,23 @@ export function bindDevices(bootstrap, session, { startCapture, startVision }) {
       video.srcObject = stream;
       await video.play();
       if (request !== cameraRequest) return;
-      const stop = await startVision(video, observe);
+      const isCurrent = () => request === cameraRequest && camera.checked;
+      const stop = await startVision(video, (event) => {
+        if (!isCurrent()) return;
+        const observation = { ...event, t_ms: Math.round(event.t_ms) };
+        onVisionObservation?.(observation);
+        observe(observation);
+      }, isCurrent);
       if (request !== cameraRequest) return stop();
       stopVision = stop;
       announce("on");
       for (const track of stream.getVideoTracks()) {
         track.addEventListener("ended", () => {
           if (request !== cameraRequest) return;
+          cameraRequest += 1;
           camera.checked = false;
           stopCamera();
-          cameraUnavailable();
+          cameraUnavailable(true);
           announce("off", "摄像头已断开，可重新勾选。");
           updateStatus();
         }, { signal: listeners.signal });
@@ -129,7 +137,7 @@ export function bindDevices(bootstrap, session, { startCapture, startVision }) {
       if (request !== cameraRequest) return;
       camera.checked = false;
       stopCamera();
-      cameraUnavailable();
+      cameraUnavailable(true);
       reason = cameraFailure(error);
       announce("error", reason);
     }
@@ -145,6 +153,7 @@ export function bindDevices(bootstrap, session, { startCapture, startVision }) {
       listeners.abort();
       stopCapture?.();
       stopCamera();
+      if (camera.checked) cameraUnavailable(true);
       announce("off");
     },
   };

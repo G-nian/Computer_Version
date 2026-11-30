@@ -321,7 +321,7 @@ export function mount(bootstrap, send, adapters = {}) {
   // 直接用王杰的 startVision：seq 与协议头由 devices/live-session 补。
   // 视觉与 input.audio 必须共用同一个页面时钟；clock.js 只取一次原点，
   // 谁先加载都行，两侧 t_ms 因此可比。取整是契约要求（非负整数）。
-  const startVision = adapters.startVision ?? (async (video, onObservation) => {
+  const startVision = adapters.startVision ?? (async (video, onObservation, isCurrent) => {
     const runtime = await import("/vision/runtime/index.js");
     sessionClock ??= import("/wanghao/web/audio/clock.js")
       .then(({ nowMs }) => nowMs)
@@ -330,23 +330,27 @@ export function mount(bootstrap, send, adapters = {}) {
     return runtime.startVision(
       video,
       (observation) => {
-        const rounded = { ...observation, t_ms: Math.round(observation.t_ms) };
-        visionPanel?.updateObservation(rounded);
-        onObservation(rounded);
+        if (!isCurrent()) return;
+        onObservation(observation);
       },
       {
         now,
         onError: (message) => {
+          if (!isCurrent()) return;
           console.warn("视觉运行时：", message);
           visionPanel?.setError(message);
         },
-        onDebug: (snapshot) => visionPanel?.updateDebug(snapshot),
-        onCalibration: (result) => visionPanel?.updateCalibration(result),
-        onStats: (stats) => visionPanel?.updateStats(stats),
+        onDebug: (snapshot) => { if (isCurrent()) visionPanel?.updateDebug(snapshot); },
+        onCalibration: (result) => { if (isCurrent()) visionPanel?.updateCalibration(result); },
+        onStats: (stats) => { if (isCurrent()) visionPanel?.updateStats(stats); },
       },
     );
   });
-  devices = bindDevices(bootstrap, liveSession, { ...adapters, startVision });
+  devices = bindDevices(bootstrap, liveSession, {
+    ...adapters,
+    startVision,
+    onVisionObservation: (observation) => visionPanel?.updateObservation(observation),
+  });
   render();
   return liveSession;
 }

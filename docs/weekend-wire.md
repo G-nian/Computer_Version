@@ -64,7 +64,9 @@ HTTP JSON 使用 UTF-8。记忆接口共享浏览器会话 Cookie，每次按当
 
 `t_ms`、`seq`、`sample_rate`、`transition_ms` 为整数，时间使用毫秒；`seq` 和时长非负。`is_final/is_last/retryable` 为 JSON 布尔。`reason` 为短字符串，客户端按状态和类型执行动作。七张角色表情对应 `neutral/attentive/concern/thoughtful/clarify/relief/interrupted`；缺少表情字段时前端按当前状态选择默认脸。
 
-**视觉扩类。** `model_result` 同时携带非空 `model_version` 与非空 `labels`，例如 `"labels":[{"label_id":"unknown","score":0.42}]`。每项的 `score` 为 0–1 有限数值，`label_id` 来自当前权重的标签表。单标签模型传选中项，多标签模型可传多项。无可用画面时发 `event="unavailable",quality="unavailable",confidence=0`，前端停止使用旧检测结果；分类不确定但画面可用时可报告标签表定义的 `unknown`。摄像头关闭后只发一次不可用，浏览器清空画面缓存。Flask 的此接口只消费事件，训练素材按独立训练流程交付。
+**视觉扩类。** `model_result` 携带非空 `model_version` 与非空 `labels`。`classification_status` 可取 `ok` 或 `unknown`，历史生产者可省略该字段。模型的正式分类默认使用 0.5 阈值。模型弃权但有合格弱候选时，保留其原始分数，例如 `"classification_status":"unknown","labels":[{"label_id":"sadness","score":0.45}]`。分数为 0–1 有限数值，禁止在阈值判定或传输前四舍五入。面板对 `unknown` 和低于 0.5 的结果显示未判定。对话可消费已知、非中性且达到 0.4 的弱候选，仅用于语气与节奏。缺候选时发送 `unknown` 标签及 0 分，立即清除旧弱提示。
+
+无可用画面时发 `event="unavailable",quality="unavailable",confidence=0`；实际关镜也要发送当前页面时钟的撤回事件，即使此前已经上报无脸。摄像头回调使用采集时的 `t_ms`，异步完成时不能用完成时间替换。Flask 拒绝采集时间不晚于最近撤回边界的帧，也不重复消费同一时刻及更早的分类。重连在同一页面继续使用原时钟与序号，服务端清掉此前观察缓存。模型接入继续使用现有 `vision.event`，训练素材与权重按独立流程发布。
 
 ## 4. 标识、音频和超时
 

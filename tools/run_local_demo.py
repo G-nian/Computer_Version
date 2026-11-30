@@ -55,6 +55,20 @@ def _desktop_dirs():
         yield resolved
 
 
+def _csv_has_creds(path: Path) -> bool:
+    """桌面上常有一些名字像凭据、实际不是的 CSV；只认同时含 apiKey/apiHost 的。"""
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return False
+    fields = {}
+    for line in text.splitlines():
+        if "," in line:
+            key, value = line.split(",", 1)
+            fields[key.strip()] = value.strip().strip('"')
+    return bool(fields.get("apiKey")) and bool(fields.get("apiHost"))
+
+
 def discover_creds(explicit: str | None) -> Path | None:
     """按优先级找凭据：命令行 > PSYCHE_CREDS > 桌面常见导出文件名。"""
     if explicit:
@@ -66,9 +80,9 @@ def discover_creds(explicit: str | None) -> Path | None:
     patterns = ("*apiKey*.csv", "*apikey*.csv", "*APIKEY*.csv", "*DashScope*.csv", "*dashscope*.csv")
     for directory in _desktop_dirs():
         for pattern in patterns:
-            matches = sorted(directory.glob(pattern))
-            if matches:
-                return matches[0]
+            for candidate in sorted(directory.glob(pattern)):
+                if _csv_has_creds(candidate):
+                    return candidate
     return None
 
 

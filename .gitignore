@@ -39,6 +39,12 @@ node_modules/
 !.env.example
 *.pem
 *.p12
+# DashScope console exports: keep credentials out of git even if copied in.
+*apiKey*.csv
+*apikey*.csv
+*APIKEY*.csv
+*DashScope*.csv
+*dashscope*.csv
 
 # Flask runtime data: SQLite, uploads, logs, cached media
 instance/

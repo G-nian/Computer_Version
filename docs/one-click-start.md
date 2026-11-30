@@ -2,6 +2,8 @@
 
 本仓库的正式启动入口是根目录的 `start-psyche.py`，Windows 和 macOS 的双击脚本都只是它的包装。它会启动 Flask + WebSocket + 数字人页，视觉推理仍在浏览器内完成，原始摄像头画面不上传。
 
+> 请用 `git clone` 获取仓库，不要下载 GitHub 的 ZIP：ZIP 不会按 `.gitattributes` 转换行尾，Windows 的 `.cmd` 可能拿到 LF 版本而无法正常双击运行。
+
 ## 1. 先准备 Python 依赖
 
 要求 **Python 3.11 或更新版本**。在仓库根目录执行：
@@ -118,7 +120,8 @@ python start-psyche.py
 
 ## 5. 停止
 
-关闭启动窗口，或在终端按 `Ctrl+C`。
+最简单是关闭启动窗口。在终端里运行时按 `Ctrl+C`；Windows 双击的 `.cmd` 窗口可能会追问
+`Terminate batch job (Y/N)?`，回答 `Y` 即可。
 
 ## 6. 常见问题
 

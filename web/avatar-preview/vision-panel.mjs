@@ -15,6 +15,26 @@ const LABEL_LABEL = {
 const EVENT_LABEL = { mouth_motion: "嘴部动作", head_turn: "转头", model_result: "表情分类", unavailable: "不可用" };
 const CLASSIFICATION_MIN_SCORE = 0.5;
 const CLASSIFICATION_TTL_MS = 1500;
+// 与 conversation/service.py 的权重同一套：面板上的效价/唤醒度与服务端弱线索一致。
+const VALENCE_WEIGHT = {
+  happiness: 1.0, surprise: 0.2, neutral: 0.0, contempt: -0.6,
+  sadness: -0.8, anger: -0.8, fear: -0.8, disgust: -0.9,
+};
+const AROUSAL_WEIGHT = {
+  happiness: 0.6, surprise: 0.8, neutral: 0.05, contempt: 0.4,
+  sadness: 0.2, anger: 0.9, fear: 0.9, disgust: 0.6,
+};
+
+function affectOf(labels) {
+  const total = labels.reduce((sum, item) => sum + item.score, 0);
+  if (!labels.length || total <= 0) return null;
+  const weighted = (weights) => labels.reduce(
+    (sum, item) => sum + (weights[item.label_id] ?? 0) * item.score, 0) / total;
+  return {
+    valence: Math.max(-1, Math.min(1, weighted(VALENCE_WEIGHT))),
+    arousal: Math.max(0, Math.min(1, weighted(AROUSAL_WEIGHT))),
+  };
+}
 const CAMERA_LABEL = {
   off: "摄像头未开启", starting: "正在打开摄像头…", on: "摄像头已开启",
 };
@@ -41,7 +61,8 @@ function publicClassification(entry) {
     }
   }
   return !tied && best.score >= CLASSIFICATION_MIN_SCORE
-    ? { name: LABEL_LABEL[best.label_id], score: best.score, version: entry.model_version } : null;
+    ? { name: LABEL_LABEL[best.label_id], score: best.score, version: entry.model_version,
+        labels: entry.labels.map((item) => ({ label_id: item.label_id, score: item.score })) } : null;
 }
 
 export function createVisionPanel() {
@@ -94,9 +115,10 @@ export function createVisionPanel() {
     ["识别事件", "event"], ["质量", "quality"], ["置信度", "confidence"],
     ["人脸", "face"], ["画面占比", "ratio"], ["嘴部开合", "mouth"],
     ["头部偏转", "yaw"], ["视线", "gaze"], ["亮度", "brightness"],
-    ["表情分类", "emotion"], ["检测帧率", "fps"],
+    ["表情分类", "emotion"], ["情绪效价", "valence"], ["唤醒度", "arousal"],
+    ["检测帧率", "fps"],
   ]) {
-    row(metrics, label, key, { meter: ["confidence", "mouth", "ratio"].includes(key) });
+    row(metrics, label, key, { meter: ["confidence", "mouth", "ratio", "arousal"].includes(key) });
   }
   for (const [label, key] of [
     ["原始嘴部值", "raw"], ["平滑嘴部值", "smoothed"], ["嘴上阈值", "above"],
@@ -158,7 +180,15 @@ export function createVisionPanel() {
     const current = camera === "on" && modelResult && performance.now() < modelResult.expiresAt
       ? modelResult : null;
     set("emotion", current ? `${current.name} · ${percent(current.score)}` : camera === "on" ? "未判定" : "—");
-    setCv("labels", current?.name ?? "—");
+    const affect = current ? affectOf(current.labels) : null;
+    set("valence", affect
+      ? `${affect.valence > 0 ? "+" : ""}${fixed(affect.valence, 2)} · ${
+        affect.valence > 0.15 ? "偏积极" : affect.valence < -0.15 ? "偏消极" : "中性"}`
+      : "—");
+    set("arousal", affect ? percent(affect.arousal) : "—", affect?.arousal);
+    setCv("labels", current
+      ? current.labels.map((item) => `${LABEL_LABEL[item.label_id] ?? item.label_id} ${percent(item.score)}`).join(" · ")
+      : "—");
     setCv("model", current?.version ?? "—");
   }
 

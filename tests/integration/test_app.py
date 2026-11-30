@@ -430,6 +430,14 @@ def test_affect_websocket_supersession_expiry_and_reconnect(app, origin, monkeyp
              quality="good", confidence=score, model_version="ferplus-fixture",
              labels=[{"label_id": label, "score": score}])
 
+    def cue_only(observed):
+        # 本用例只固定 tone/pace 弱线索；连续维度与标签在专门的单测里覆盖。
+        out = {key: value for key, value in observed.items()
+               if key not in ("expression_labels", "model_version")}
+        if "affect" in out:
+            out["affect"] = {key: out["affect"][key] for key in ("tone", "pace")}
+        return out
+
     def check_turn(ws, expected):
         count = len(captured)
         input_id = f"affect-{count + 1}"
@@ -440,7 +448,7 @@ def test_affect_websocket_supersession_expiry_and_reconnect(app, origin, monkeyp
         assert result["text"] == spoken
         shown(ws, sid, result)
         assert receive(ws, sid, "turn.state")["state"] == "ready"
-        assert captured[count:] == [expected]
+        assert [cue_only(item) for item in captured[count:]] == [expected]
         assert decisions[-1] == "approved"
 
     with connect(client, origin) as first:

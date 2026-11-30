@@ -63,8 +63,10 @@ class LogicalSession:
         self.vision_model_ms = -1
         self.vision_motion_ms = -1
         self.vision_at = 0.0
-        # 最近几帧视觉判据，只作为下一轮对话的弱线索；不落库、不回传页面。
-        self.observations = deque(maxlen=8)
+        # 最近一批视觉判据，只作为下一轮对话的弱线索；不落库、不回传页面。
+        # 4 Hz 的表情结果会和行为事件抢位置：8 条只够 1–2 秒，留 24 条才能
+        # 覆盖 12 秒窗口里的嘴部/转头证据。
+        self.observations = deque(maxlen=24)
 
     def stop_turn(self):
         if self.active is not None:

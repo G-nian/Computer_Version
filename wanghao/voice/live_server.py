@@ -134,7 +134,7 @@ class Session:
 
         # 音色与语速：用户可以自己调，也可以交给自适应
         self.voice = "B"          # B=红红 / 01=小卡 / 13=小U
-        self.rate = 0.9           # 用户设定，1.0 = 原速；默认略慢
+        self.rate = 1.0           # 用户设定，1.0 = 原速；0.9 实测偏拖沓
         self.auto = True
         self._adj = 0.0           # 自适应偏移
         self._cps = None          # 用户语速的字/秒（指数滑动平均）

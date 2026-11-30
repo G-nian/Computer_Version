@@ -668,11 +668,35 @@ def test_P2_visual_observations_reach_generator_as_weak_clues(sandbox):
     reply = generated("今天工作有点累，想找人说说话。", ctx=context(observations=observations))
     assert reply["sentences"] == APPROVED["sentences"]
     summary = seen["observations"]
-    assert summary == {
-        "face_events": {"mouth_motion": 2},
-        "camera_quality": "good",
-        "affect": {"tone": "gentle", "pace": "unhurried"},
-    }
+    assert summary["face_events"] == {"mouth_motion": 2}
+    assert summary["camera_quality"] == "good"
+    assert summary["expression_labels"][0] == {"label_id": "sadness", "score": 0.72}
+    assert summary["model_version"] == "ferplus-test"
+    # 八类标签之外还给连续维度：悲伤主导应偏负效价、低唤醒；单帧不给趋势。
+    assert summary["affect"]["tone"] == "gentle"
+    assert summary["affect"]["pace"] == "unhurried"
+    assert summary["affect"]["valence"] < -0.5
+    assert summary["affect"]["arousal"] < 0.3
+    assert "trend" not in summary["affect"]
+
+
+def test_P2c_affect_trend_uses_reliable_frames_across_turns(sandbox):
+    seen = {}
+
+    def gen(ctx):
+        seen.update(ctx)
+        return dict(APPROVED)
+
+    service.configure(store=sandbox, generator=gen, reviewer=lambda *_: True)
+    observations = [
+        {"event": "model_result", "quality": "good", "confidence": 0.8, "at": 0,
+         "labels": [{"label_id": "happiness", "score": 0.9}], "model_version": "blendshape-au-v1"},
+        {"event": "model_result", "quality": "good", "confidence": 0.7, "at": 0,
+         "labels": [{"label_id": "sadness", "score": 0.8}], "model_version": "blendshape-au-v1"},
+    ]
+    generated("我本来挺高兴的，后来越说越难受。", ctx=context(observations=observations))
+    affect = seen["observations"]["affect"]
+    assert affect["valence"] < -0.5 and affect["trend"] == "falling"
 
 
 def test_P2b_camera_off_or_bad_frames_drop_expression_labels(sandbox):

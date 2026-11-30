@@ -709,7 +709,7 @@ def _observation_context(ctx):
         return {}
     events, hint, quality = {}, None, None
     labels, model_version, timeline = {}, None, []
-    for item in items[-8:]:
+    for item in items[-24:]:
         if not isinstance(item, dict):
             continue
         event = item.get("event")

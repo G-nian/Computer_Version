@@ -1,3 +1,6 @@
+# -*- coding: utf-8 -*-
 Flask==3.1.2
 flask-sock==0.7.0
 simple-websocket==1.1.0
+# 云端对话与 TTS（一键启动会检测；ASR 额外见 wanghao/requirements-asr.txt）
+dashscope==2.1.2

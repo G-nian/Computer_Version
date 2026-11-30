@@ -1,4 +1,4 @@
-/** 生成文件：不要直接编辑。源文件是 signals.js + pipeline.js + worker.classic.body.js */
+/** 生成文件：不要直接编辑。源文件是 signals.js + calibrate.js + emotion.js + pipeline.js + worker.classic.body.js */
 /* eslint-disable */
 /**
  * 纯逻辑：MediaPipe Face Landmarker 结果 → 可从单测验证的信号与事件。
@@ -508,6 +508,295 @@ function round3(value) {
 }
 
 /**
+ * M2：加载期视觉校准（docs/demo-development-baseline.md §2）。
+ *
+ * 页面加载时取相机约 1–2 秒画面，回答四个问题，供页面设定角色初始注视与构图：
+ *   1. 人脸可见性（有多少帧真的看到脸）
+ *   2. 取景（脸在画面里的位置与占比 → 太远 / 太近 / 偏左偏右）
+ *   3. 侧脸（头部偏航的均值与最大值）
+ *   4. 光照（平均亮度 → 太暗 / 正常 / 过曝）
+ *
+ * 纯逻辑，不碰 DOM；采样由 index.js 的逐帧循环喂进来（复用同一个模型，不额外加载）。
+ */
+
+const DEFAULT_CALIBRATION = {
+  /** 采样窗口，落在基线要求的 1–2 秒内 */
+  durationMs: 1500,
+  /** 少于此帧数就判“没采到” */
+  minFrames: 6,
+  /** 与 signals.js 的阈值保持一致 */
+  minFaceRatio: 0.02,
+  minBrightness: 38,
+  maxBrightness: 210,
+  /** 偏航超过它算侧脸（弧度） */
+  turnedYaw: 0.35,
+};
+
+function createCalibration(options = {}) {
+  const settings = { ...DEFAULT_CALIBRATION, ...(options ?? {}) };
+  const samples = [];
+  let startedAt = null;
+  let finished = false;
+
+  function add(sample) {
+    if (finished) return;
+    if (!sample || typeof sample.t_ms !== "number") return;
+    if (startedAt === null) startedAt = sample.t_ms;
+    samples.push({
+      t_ms: sample.t_ms,
+      face: Boolean(sample.face),
+      faceRatio: Number.isFinite(sample.faceRatio) ? sample.faceRatio : 0,
+      brightness: Number.isFinite(sample.brightness) ? sample.brightness : null,
+      yaw: Number.isFinite(sample.yaw) ? sample.yaw : 0,
+      centerX: Number.isFinite(sample.centerX) ? sample.centerX : 0.5,
+      gazeX: Number.isFinite(sample.gazeX) ? sample.gazeX : null,
+    });
+    if (sample.t_ms - startedAt >= settings.durationMs) finished = true;
+  }
+
+  function done() {
+    if (finished) return true;
+    // 兜底：调用方明确结束（例如只有 3 帧但已经超时）
+    return samples.length >= settings.minFrames && startedAt !== null &&
+      samples[samples.length - 1].t_ms - startedAt >= settings.durationMs;
+  }
+
+  function result() {
+    return summarize(samples, settings);
+  }
+
+  return {
+    add,
+    done,
+    result,
+    get frames() {
+      return samples.length;
+    },
+    /** 采样窗口用满或被显式结束 */
+    finish() {
+      finished = true;
+    },
+  };
+}
+
+function mean(values) {
+  if (!values.length) return null;
+  return values.reduce((sum, value) => sum + value, 0) / values.length;
+}
+
+/** 把采样序列汇总成页面可用的结论。 */
+function summarize(samples, options = {}) {
+  const settings = { ...DEFAULT_CALIBRATION, ...(options ?? {}) };
+  const total = samples.length;
+  if (total === 0) {
+    return { ok: false, verdict: "unavailable", reason: "no_frames", frames: 0 };
+  }
+
+  const faces = samples.filter((sample) => sample.face);
+  const visibility = faces.length / total;
+  // 要求 60% 以上的采样帧能看到脸：一半时间看不到，说明取景或光照有问题，不能作为"可用"结论
+  if (visibility < 0.6) {
+    return {
+      ok: false,
+      verdict: "unavailable",
+      reason: "face_missing",
+      frames: total,
+      visibility: round3(visibility),
+      advice: "确认摄像头对着人、光线足够，再重新打开页面；期间角色仍可只用文字/语音开场。",
+    };
+  }
+
+  const ratios = faces.map((sample) => sample.faceRatio);
+  const brightnesses = faces.map((sample) => sample.brightness).filter((value) => value !== null);
+  const yaws = faces.map((sample) => Math.abs(sample.yaw));
+  const centers = faces.map((sample) => sample.centerX);
+  const gazes = faces.map((sample) => sample.gazeX).filter((value) => value !== null);
+
+  const faceRatio = { mean: round3(mean(ratios) ?? 0), min: round3(Math.min(...ratios)), max: round3(Math.max(...ratios)) };
+  const brightness = brightnesses.length ? round3(mean(brightnesses)) : null;
+  const yaw = { mean: round3(mean(yaws) ?? 0), max: round3(Math.max(...yaws)) };
+  const centerX = round3(mean(centers) ?? 0.5);
+  const gazeX = gazes.length ? round3(mean(gazes)) : null;
+
+  const reasons = [];
+  if (brightness !== null && brightness < settings.minBrightness) reasons.push("too_dark");
+  if (brightness !== null && brightness > settings.maxBrightness) reasons.push("too_bright");
+  if (faceRatio.mean < settings.minFaceRatio) reasons.push("face_too_small");
+  if (yaw.mean > settings.turnedYaw) reasons.push("turned_away");
+
+  const verdict = reasons.length === 0 ? "good" : reasons.includes("face_too_small") || reasons.includes("turned_away") ? "unavailable" : "low";
+
+  /** 给页面的动作建议（角色初始注视与构图） */
+  const guidance = {
+    distance: faceRatio.mean < 0.03 ? "far" : faceRatio.mean > 0.28 ? "near" : "ok",
+    lighting: brightness === null ? "unknown" : brightness < settings.minBrightness ? "dark" : brightness > settings.maxBrightness ? "bright" : "ok",
+    lookAt: centerX < 0.42 ? "right_of_frame" : centerX > 0.58 ? "left_of_frame" : "center",
+    headPose: yaw.mean > settings.turnedYaw ? "turned" : "front",
+    gaze: gazeX === null ? "unknown" : Math.abs(gazeX) <= 0.3 ? "at_camera" : "away",
+    /** 角色开场时的初始注视方向（页面可直接用） */
+    initialGaze: centerX < 0.42 ? "left" : centerX > 0.58 ? "right" : "center",
+    /** 是否建议从首轮就让视觉参与话轮判定 */
+    engageFromFirstTurn: verdict === "good",
+  };
+
+  return {
+    ok: verdict === "good",
+    verdict,
+    reasons,
+    frames: total,
+    faceFrames: faces.length,
+    visibility: round3(visibility),
+    faceRatio,
+    brightness,
+    yaw,
+    centerX,
+    gazeX,
+    guidance,
+    advice:
+      verdict === "good"
+        ? "画面可用，可从首轮起让视觉参与话轮判定。"
+        : "画面质量不足，建议先按音频与文本策略开场，等用户调整后再让视觉参与。",
+  };
+}
+
+function round3(value) {
+  return Math.round(value * 1000) / 1000;
+}
+
+/**
+ * 表情八类输出：MediaPipe 的 52 个 ARKit 风格 blendshape → FER+ 八类概率。
+ *
+ * 为什么先做规则版：
+ *   vision/training 目前只有 fixture（manifest 写明 "No trained facial-expression
+ *   weights are available"），现场不能拿假权重冒充分类器。MediaPipe 已经给出
+ *   眼、眉、嘴、鼻的动作单元强度，可以先把「动作单元 → 八类」的规则链路跑通，
+ *   让面板和对话真正收到 model_result；郭子毅交付真权重后，只需把这里换成
+ *   ONNX/XGBoost 推理，事件字段和下游完全不变。
+ *
+ * 因此 model_version 固定为 blendshape-au-v1，绝不写成训练模型的名字。
+ * 标签 id 与 vision/training/labels.json、web/avatar-preview/vision-panel.mjs 一致。
+ *
+ * 本文件不引用 DOM，可在 Node 里直接跑 `node --test`。
+ */
+
+
+const EMOTION_MODEL_VERSION = "blendshape-au-v1";
+const EMOTION_LABEL_IDS = [
+  "neutral", "happiness", "surprise", "sadness",
+  "anger", "disgust", "fear", "contempt",
+];
+
+const avg = (map, ...keys) => keys.reduce((sum, key) => sum + (map[key] ?? 0), 0) / keys.length;
+
+/**
+ * 单帧 blendshape → 八类概率（已归一化，按分数降序）。
+ * 纯函数，方便用固定动作单元做回归测试。
+ */
+function scoreEmotions(faceBlendshapes) {
+  const map = blendshapeMap(faceBlendshapes);
+  if (Object.keys(map).length === 0) return [];
+
+  const smileLeft = map.mouthSmileLeft ?? 0;
+  const smileRight = map.mouthSmileRight ?? 0;
+  const smile = (smileLeft + smileRight) / 2;
+  const dimple = avg(map, "mouthDimpleLeft", "mouthDimpleRight");
+  const squint = avg(map, "eyeSquintLeft", "eyeSquintRight",
+    "cheekSquintLeft", "cheekSquintRight");
+  const frown = avg(map, "mouthFrownLeft", "mouthFrownRight");
+  const lowerDown = avg(map, "mouthLowerDownLeft", "mouthLowerDownRight");
+  const innerUp = map.browInnerUp ?? 0;
+  const browDown = avg(map, "browDownLeft", "browDownRight");
+  const browUp = avg(map, "browOuterUpLeft", "browOuterUpRight");
+  const press = avg(map, "mouthPressLeft", "mouthPressRight");
+  const sneer = avg(map, "noseSneerLeft", "noseSneerRight");
+  const upperUp = avg(map, "mouthUpperUpLeft", "mouthUpperUpRight");
+  const jaw = map.jawOpen ?? 0;
+  const wide = avg(map, "eyeWideLeft", "eyeWideRight");
+  const stretch = avg(map, "mouthStretchLeft", "mouthStretchRight");
+
+  // 每类先算 0..1 的动作单元证据强度；系数来自 FACS 的常见组合，
+  // 没做人群校准，所以下游只当弱线索。
+  const raw = {
+    happiness: 0.9 * smile + 0.2 * dimple + 0.15 * squint,
+    sadness: 0.55 * innerUp + 0.5 * frown + 0.15 * lowerDown,
+    anger: 0.7 * browDown + 0.35 * press + 0.25 * sneer + 0.15 * upperUp,
+    surprise: 0.5 * jaw + 0.3 * wide + 0.35 * browUp,
+    fear: 0.4 * wide + 0.35 * innerUp + 0.25 * stretch + 0.2 * jaw,
+    disgust: 0.6 * sneer + 0.45 * upperUp + 0.15 * press,
+    contempt: 0.8 * Math.abs(smileLeft - smileRight) + 0.1 * dimple,
+  };
+  // 静息脸不是“七类都很低、概率全零”，要有明确的中性先验。
+  const peak = Math.max(...Object.values(raw));
+  raw.neutral = clamp01(1 - 1.7 * peak);
+
+  // 温度越低越果断；0.16 让 0.5 以上的证据能压过中性先验，
+  // 又不会把 0.1 的噪声放大成 90%。
+  const temperature = 0.16;
+  const exps = {};
+  let total = 0;
+  for (const [label, score] of Object.entries(raw)) {
+    const value = Math.exp(clamp01(score) / temperature);
+    exps[label] = value;
+    total += value;
+  }
+  return EMOTION_LABEL_IDS
+    .map((label_id) => ({ label_id, score: exps[label_id] / total }))
+    .sort((a, b) => b.score - a.score);
+}
+
+/**
+ * 连续帧的节流 + EMA。模型结果上限 4 Hz；同一 2 秒窗口内标签抖动明显时，
+ * 分数会先被平滑掉，不会一帧一个标签刷进对话。
+ */
+function createEmotionTracker({
+  intervalMs = 250,
+  smooth = 0.35,
+  minScore = 0.4,
+} = {}) {
+  let smoothed = null;
+  let lastEmit = -Infinity;
+
+  function reset() {
+    smoothed = null;
+    lastEmit = -Infinity;
+  }
+
+  /**
+   * @returns {{t_ms:number, labels:{label_id:string, score:number}[], model_version:string}|null}
+   *   null 表示这一帧不产出可靠结果（无脸、画面质量不足、节流中、证据太弱）。
+   */
+  function update(faceBlendshapes, t_ms, quality = "good") {
+    if (quality !== "good") return null;
+    if (!(t_ms - lastEmit >= intervalMs)) return null;
+    const frame = scoreEmotions(faceBlendshapes);
+    if (frame.length === 0) return null;
+
+    smoothed = smoothed === null
+      ? Object.fromEntries(frame.map((item) => [item.label_id, item.score]))
+      : Object.fromEntries(frame.map((item) => [
+        item.label_id,
+        smooth * (smoothed[item.label_id] ?? item.score) + (1 - smooth) * item.score,
+      ]));
+    const sorted = EMOTION_LABEL_IDS
+      .map((label_id) => ({ label_id, score: smoothed[label_id] }))
+      .sort((a, b) => b.score - a.score);
+
+    const top = sorted[0];
+    // 规则版知道自己的边界：非中性标签低于阈值时宁可不发，
+    // 面板显示“画面里没有明确表情”，而不是编一个标签。
+    if (top.label_id !== "neutral" && top.score < minScore) return null;
+    lastEmit = t_ms;
+    return {
+      t_ms,
+      labels: sorted.filter((item) => item.score >= 0.05).slice(0, 3),
+      model_version: EMOTION_MODEL_VERSION,
+    };
+  }
+
+  return { update, reset };
+}
+
+/**
  * 主线程与 Worker 共用的流水线：一帧原始结果 → 零或一条观察值。
  *
  * 抽出来的原因：docs/demo-development-baseline.md §1.1 要求视觉检测在 Web Worker 里做，
@@ -602,6 +891,7 @@ function createPipeline(options = {}) {
 
 var visionLandmarker = null;
 var visionPipeline = null;
+var visionEmotion = null;
 var visionProbe = null;
 var visionProbeCtx = null;
 var visionConfig = null;
@@ -661,6 +951,11 @@ async function visionInit(config) {
     onObservation: function (observation) {
       self.postMessage({ type: "observation", observation: observation });
     },
+  });
+  // 表情规则分类和主线程共用 emotion.js（已拼进本脚本）；真权重接入后换这里即可。
+  visionEmotion = config.emotion === false ? null : createEmotionTracker({
+    intervalMs: config.emotionIntervalMs,
+    minScore: config.emotionMinScore,
   });
   visionStage("pipeline", t, t0);
 
@@ -726,12 +1021,23 @@ self.onmessage = async function (event) {
     try {
       var result = visionLandmarker.detectForVideo(bitmap, tMs);
       var face = result && result.faceLandmarks && result.faceLandmarks[0] ? result.faceLandmarks[0] : null;
-      visionPipeline.feed({
+      var frame = {
         t_ms: tMs,
         landmarks: face,
         blendshapes: result ? result.faceBlendshapes : null,
         brightness: face ? visionEstimateBrightness(bitmap) : null,
-      });
+      };
+      visionPipeline.feed(frame);
+      if (visionEmotion && frame.blendshapes) {
+        var snapshot = visionPipeline.debug();
+        var model = visionEmotion.update(frame.blendshapes, tMs, snapshot.quality);
+        if (model) visionPipeline.pushModelResult({
+          t_ms: model.t_ms,
+          labels: model.labels,
+          model_version: model.model_version,
+          quality: snapshot.quality,
+        });
+      }
       // M4：页面开了调试面板时才回传判据快照
       if (visionConfig && visionConfig.debug) {
         self.postMessage({ type: "debug", debug: visionPipeline.debug() });

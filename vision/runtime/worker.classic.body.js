@@ -13,6 +13,7 @@
 
 var visionLandmarker = null;
 var visionPipeline = null;
+var visionEmotion = null;
 var visionProbe = null;
 var visionProbeCtx = null;
 var visionConfig = null;
@@ -72,6 +73,11 @@ async function visionInit(config) {
     onObservation: function (observation) {
       self.postMessage({ type: "observation", observation: observation });
     },
+  });
+  // 表情规则分类和主线程共用 emotion.js（已拼进本脚本）；真权重接入后换这里即可。
+  visionEmotion = config.emotion === false ? null : createEmotionTracker({
+    intervalMs: config.emotionIntervalMs,
+    minScore: config.emotionMinScore,
   });
   visionStage("pipeline", t, t0);
 
@@ -137,12 +143,23 @@ self.onmessage = async function (event) {
     try {
       var result = visionLandmarker.detectForVideo(bitmap, tMs);
       var face = result && result.faceLandmarks && result.faceLandmarks[0] ? result.faceLandmarks[0] : null;
-      visionPipeline.feed({
+      var frame = {
         t_ms: tMs,
         landmarks: face,
         blendshapes: result ? result.faceBlendshapes : null,
         brightness: face ? visionEstimateBrightness(bitmap) : null,
-      });
+      };
+      visionPipeline.feed(frame);
+      if (visionEmotion && frame.blendshapes) {
+        var snapshot = visionPipeline.debug();
+        var model = visionEmotion.update(frame.blendshapes, tMs, snapshot.quality);
+        if (model) visionPipeline.pushModelResult({
+          t_ms: model.t_ms,
+          labels: model.labels,
+          model_version: model.model_version,
+          quality: snapshot.quality,
+        });
+      }
       // M4：页面开了调试面板时才回传判据快照
       if (visionConfig && visionConfig.debug) {
         self.postMessage({ type: "debug", debug: visionPipeline.debug() });

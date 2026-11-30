@@ -27,15 +27,20 @@ STATE = Path.home() / ".cache" / "voice-cloud" / "voices.json"
 SAMPLE_RATE = 24000  # 下行统一 24 kHz，浏览器按这个数解码
 
 # 语调 → 指令。合同要求的四种在前，后面四种是给"音调更丰富"加的扩展。
+#
+# 2026-11-29：去掉“气声多一点”“几乎耳语”这类指令。实测它们会让复刻音色的
+# 辅音变糊（用户反馈“吐字极度不清晰”），情绪也没更真。现在统一要求
+# “吐字清楚、不要气声、不要拖长音”，情绪只靠语气和速度表达。
 STYLE_PROMPT = {
-    "neutral": "",
-    "gentle": "声音再软一点，气声多一点，像在哄人",
-    "practice": "语气像陪练，带一点鼓励，轻快但耐心",
-    "check_in": "带着心疼，声音低下来，像真的在担心他",
-    "light": "语气轻快一点，带一点笑",
-    "steady": "声音稳住，不急，给他靠得住的感觉",
-    "soft": "很轻，几乎耳语，靠近一点说",
-    "warm": "带一点笑意，温暖但不过分甜",
+    # 用户试听后选的方向：保留清楚吐字，同时给足语气起伏（不要播报腔）。
+    "neutral": "自然口语，像真人聊天，语气有轻重缓急和情绪起伏，不要播报腔",
+    "gentle": "温和自然，像面对面轻声安慰，吐字清楚；语气有起伏，带一点心疼，不要气声、不要播报腔",
+    "practice": "像陪练，语气自然、有鼓励，吐字清楚；节奏稍快，有轻重起伏，不要播报腔",
+    "check_in": "带着关心和一点心疼，声音放低但每个字都清楚；语气有起伏，像真的在担心他，不要耳语、不要气声",
+    "light": "语气轻快自然，带一点笑意，吐字清楚；有轻重起伏，不要播报腔",
+    "steady": "声音稳、自然，不急不拖，吐字清楚；语气有起伏，不要播报腔",
+    "soft": "轻一点说，但每个字都清楚；语气柔和有起伏，不要气声",
+    "warm": "温暖自然，带一点笑意，吐字清楚；语气有起伏，不要播报腔",
 }
 
 
@@ -45,12 +50,16 @@ def load_creds(csv_path: str | Path | None = None) -> tuple[str, str]:
 
     if csv_path:
         fields = {}
-        for line in Path(csv_path).read_text(encoding="utf-8").splitlines():
+        # utf-8-sig 兼容 Excel 另存为 CSV 时写在文件头的 BOM；否则首列会变成
+        # "﻿apiKey"，凭据明明存在却被判成“没有凭据”。
+        for line in Path(csv_path).read_text(encoding="utf-8-sig").splitlines():
             if "," in line:
                 k, v = line.split(",", 1)
-                fields[k.strip()] = v.strip().strip('"')
-        if fields.get("apiKey") and fields.get("apiHost"):
-            return fields["apiKey"], fields["apiHost"]
+                fields[k.strip().lstrip("﻿")] = v.strip().strip('"')
+        key = fields.get("apiKey", "").strip()
+        host = fields.get("apiHost", "").strip()
+        if key and host:
+            return key, host
     key = os.environ.get("DASHSCOPE_API_KEY", "").strip()
     host = os.environ.get("DASHSCOPE_API_HOST", "").strip()
     if key and host:

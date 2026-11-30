@@ -16,6 +16,7 @@
  */
 
 import { createPipeline } from "./pipeline.js";
+import { createEmotionTracker } from "./emotion.js";
 
 export const DEFAULT_OPTIONS = {
   /** @mediapipe/tasks-vision 版本与 wasm 根路径 */
@@ -61,6 +62,13 @@ export const DEFAULT_OPTIONS = {
   onStats: null,
   /** 统计上报间隔（毫秒） */
   statsIntervalMs: 1000,
+  /** 八类表情输出（MediaPipe blendshape → 规则分类，model_version=blendshape-au-v1）。
+   *  真权重交付前先用它把 model_result 链路跑通；关掉可完全回到行为判据。 */
+  emotion: true,
+  /** 表情结果上限 4 Hz，避免 model_result 挤掉行为事件 */
+  emotionIntervalMs: 250,
+  /** 非中性标签低于该概率就不发，避免噪声被当成情绪 */
+  emotionMinScore: 0.4,
 };
 
 export async function startVision(videoElement, onObservation, options = {}) {
@@ -125,6 +133,14 @@ async function startOnMainThread(videoElement, onObservation, config, clock) {
     onCalibration: config.onCalibration,
   });
   const stats = createStats(config, clock);
+  // MediaPipe 的 blendshape 已经在 result 里，不再额外加载分类器；
+  // 规则版只输出 model_result，不改变嘴部/转头事件。
+  const emotion = config.emotion
+    ? createEmotionTracker({
+      intervalMs: config.emotionIntervalMs,
+      minScore: config.emotionMinScore,
+    })
+    : null;
   const probe = document.createElement("canvas");
   probe.width = config.probeSize;
   probe.height = config.probeSize;
@@ -170,6 +186,12 @@ async function startOnMainThread(videoElement, onObservation, config, clock) {
       };
       if (config.onFrame) config.onFrame(frame, result);
       pipeline.feed(frame);
+      if (emotion && frame.blendshapes) {
+        // 质量门槛用同一帧的判据：低光/人脸太小/偏头时不发表情标签。
+        const snapshot = pipeline.debug();
+        const model = emotion.update(frame.blendshapes, frame.t_ms, snapshot.quality);
+        if (model) pipeline.pushModelResult({ ...model, quality: snapshot.quality });
+      }
     } catch (error) {
       // 单帧失败不终止循环：切后台/切设备时 MediaPipe 会短暂抛错
       stats.countError();
@@ -299,6 +321,9 @@ async function startWithWorker(videoElement, onObservation, config, clock) {
       probeSize: config.probeSize,
       thresholds: config.thresholds,
       calibrateMs: config.calibrateMs,
+      emotion: config.emotion,
+      emotionIntervalMs: config.emotionIntervalMs,
+      emotionMinScore: config.emotionMinScore,
       // 只有页面要用调试面板时才让 Worker 每帧回传判据，避免无谓的消息量
       debug: Boolean(config.onDebug),
     },

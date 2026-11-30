@@ -68,7 +68,8 @@ usable = (frame["quality"] == "good" and frame["confidence"] >= 0.5
 
 - 只有 `quality=good` 且 `confidence≥0.5` 才被算作“视觉可用”，之后 1.5 s 内表情置为 `attentive`；
 - `seq` 必须**严格递增**（`frame["seq"] > logical.vision_seq`），重连要延续；
-- `model_result` 自本轮起由 transport 留存：最近 8 帧里的 `labels` / `model_version` 会和嘴部、转头判据一起压成弱线索交给对话层（只取 `quality=good` 且 `score≥0.4` 的标签）；收到 `unavailable` 会清空此前缓存，等同撤回摄像头同意。
+- `model_result` 自本轮起由 transport 留存：最近 24 帧里的 `labels` / `model_version` 会和嘴部、转头判据一起压成弱线索交给对话层（只取 `quality=good` 且 `score≥0.4` 的标签）；收到 `unavailable` 会清空此前缓存，等同撤回摄像头同意。
+- 真权重交付前，`runtime/emotion.js` 先用 MediaPipe blendshape 做规则版八类输出（`model_version=blendshape-au-v1`，4 Hz、EMA 平滑、仅好质量帧），主线程与 Worker 两条路径都已调用 `pushModelResult`。它是 FACS 常见动作单元组合，不是训练模型；面板与对话都按弱线索展示。郭子毅交付 ONNX/权重后替换这个模块，事件字段与下游不变。
 
 观察值就是 `docs/weekend-modules.md` §5 的形态，不带 `v`/`type`/`session_id`：
 

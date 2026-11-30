@@ -15,6 +15,27 @@ A Project Designed for Computer Version Course Coverd by Grade 2026 Group No.1 Y
 
 ## 启动普绪喀
 
-安装 `requirements.txt` 后运行 `python -m app`。Windows 的 `start-avatar.cmd` 调用同一入口。默认监听本机 `127.0.0.1:8421`；跨设备演示使用 HTTPS/WSS，配置步骤见 [Flask 启动与验收](docs/text-integration.md)。
+### 一键启动（Windows / macOS / Linux）
+
+先安装依赖：
+
+```bash
+python -m pip install -r requirements-live.txt
+```
+
+然后任选一种：
+
+- Windows：双击 `start-psyche.cmd`；
+- macOS：双击 `start-psyche.command`；
+- Linux：`./start-psyche.sh`；
+- 任意系统：`python start-psyche.py`。
+
+默认打开 `http://127.0.0.1:8421/web/avatar-preview/index.html?live=1`；端口被占用时会自动顺延。
+完整说明见 [一键启动与部署](docs/one-click-start.md)。
+
+也可以按 [开发环境说明](docs/development-environment.md) 准备 `.venv` 后手动运行：安装
+`requirements.txt`，再执行 `python -m app`；Windows 的 `start-avatar.cmd` 调用同一入口。
+默认监听 `127.0.0.1:8421`；跨设备演示使用 HTTPS/WSS，配置步骤见
+[Flask 启动与验收](docs/text-integration.md)。
 
 离线协议回放运行 `python tools/replay_contract.py`。数字人与固定样音的旧流程保留为独立的 [开发验收工具](docs/live-verification.md)。

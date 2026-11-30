@@ -650,11 +650,11 @@ _VISUAL_OUTPUT = re.compile(
 )
 
 
-def _affect_hint(labels):
-    """Only derive an optional interaction hint from a usable FER+ candidate."""
+def _validated_labels(labels):
+    """Return (name, score) pairs, or None for anything we must not interpret."""
     if not isinstance(labels, (list, tuple)) or not labels:
         return None
-    best_label, best_score = None, -1
+    pairs = []
     for label in labels:
         if not isinstance(label, dict):
             return None
@@ -663,6 +663,16 @@ def _affect_hint(labels):
                 or type(score) not in (float, int) or not 0 <= score <= 1):
             # This includes an explicit unknown. Never infer its missing label.
             return None
+        pairs.append((name, score))
+    return pairs
+
+
+def _affect_hint(pairs):
+    """Only derive an optional interaction hint from a usable FER+ candidate."""
+    if not pairs:
+        return None
+    best_label, best_score = None, -1
+    for name, score in pairs:
         if score > best_score:
             best_label, best_score = name, score
         elif score == best_score and name != best_label:
@@ -672,32 +682,85 @@ def _affect_hint(labels):
     return None
 
 
+_VALENCE_WEIGHT = {
+    "happiness": 1.0, "surprise": 0.2, "neutral": 0.0, "contempt": -0.6,
+    "sadness": -0.8, "anger": -0.8, "fear": -0.8, "disgust": -0.9,
+}
+_AROUSAL_WEIGHT = {
+    "happiness": 0.6, "surprise": 0.8, "neutral": 0.05, "contempt": 0.4,
+    "sadness": 0.2, "anger": 0.9, "fear": 0.9, "disgust": 0.6,
+}
+
+
+def _affect_from_weights(weights):
+    """Eight-class scores → continuous (valence, arousal); a weak cue, not a diagnosis."""
+    total = sum(weights.values())
+    if total <= 0:
+        return None
+    valence = sum(_VALENCE_WEIGHT.get(key, 0.0) * score for key, score in weights.items()) / total
+    arousal = sum(_AROUSAL_WEIGHT.get(key, 0.0) * score for key, score in weights.items()) / total
+    return (max(-1.0, min(1.0, valence)), max(0.0, min(1.0, arousal)))
+
+
 def _observation_context(ctx):
     """Provide short-lived interaction cues without describing the user's expression."""
     items = ctx.get("observations")
     if not isinstance(items, list):
         return {}
     events, hint, quality = {}, None, None
-    for item in items[-8:]:
+    labels, model_version, timeline = {}, None, []
+    for item in items[-24:]:
         if not isinstance(item, dict):
             continue
         event = item.get("event")
         quality = "unavailable" if event == "unavailable" else item.get("quality")
         if quality != "good":
             events.clear()
-            hint = None
+            hint, labels, model_version, timeline = None, {}, None, []
             continue
         if event in ("mouth_motion", "head_turn"):
             events[event] = events.get(event, 0) + 1
         elif event == "model_result":
-            hint = _affect_hint(item.get("labels")) if item.get("model_version") else None
+            pairs = _validated_labels(item.get("labels"))
+            if not item.get("model_version") or pairs is None:
+                hint = None
+                continue
+            hint = _affect_hint(pairs)
+            if hint is None:
+                continue
+            # Only frames that yield a usable non-neutral cue feed the continuous
+            # dimensions, so a neutral or noisy frame can never invent a trend.
+            frame = {name: round(float(score), 3) for name, score in pairs
+                     if score >= _AFFECT_MIN_SCORE}
+            if frame:
+                timeline.append(frame)
+                for key, value in frame.items():
+                    labels[key] = max(labels.get(key, 0.0), value)
+                model_version = str(item["model_version"])[:64]
     summary = {}
     if events:
         summary["face_events"] = events
     if quality in ("good", "low", "unavailable"):
         summary["camera_quality"] = quality
     if hint is not None:
-        summary["affect"] = hint
+        affect = dict(hint)
+        latest = _affect_from_weights(timeline[-1]) if timeline else None
+        if latest is not None:
+            affect["valence"] = round(latest[0], 2)
+            affect["arousal"] = round(latest[1], 2)
+            # A trend needs at least two reliable frames, never a single one.
+            if len(timeline) >= 2:
+                first = _affect_from_weights(timeline[0])
+                delta = latest[0] - (first[0] if first else latest[0])
+                affect["trend"] = "rising" if delta >= 0.15 else "falling" if delta <= -0.15 else "steady"
+        summary["affect"] = affect
+        if labels:
+            summary["expression_labels"] = [
+                {"label_id": key, "score": score}
+                for key, score in sorted(labels.items(), key=lambda pair: pair[1], reverse=True)[:3]
+            ]
+            if model_version:
+                summary["model_version"] = model_version
     return summary
 
 

@@ -22,13 +22,22 @@ def summary(*events):
     return service._observation_context({"observations": list(events)})
 
 
+def cue_only(observed):
+    """Pin the older tone/pace cue; labels/continuous dimensions are additive."""
+    result = {key: value for key, value in observed.items()
+              if key not in ("expression_labels", "model_version")}
+    if "affect" in result:
+        result["affect"] = {key: result["affect"][key] for key in ("tone", "pace")}
+    return result
+
+
 @pytest.mark.parametrize("score,expected", [
     (0.3999, False), (0.4, True), (0.4999, True), (0.5, True),
 ])
 def test_dialogue_threshold_uses_raw_label_score(score, expected):
     observed = summary(model(("sadness", score)))
-    assert observed == ({"camera_quality": "good", "affect": CUE}
-                        if expected else {"camera_quality": "good"})
+    assert cue_only(observed) == ({"camera_quality": "good", "affect": CUE}
+                                  if expected else {"camera_quality": "good"})
 
 
 @pytest.mark.parametrize("newer", [
@@ -50,7 +59,7 @@ def test_newest_result_supersedes_earlier_cue(newer):
 
 
 def test_top_label_can_be_after_first_label():
-    assert summary(model(("neutral", 0.32), ("happiness", 0.45))) == {
+    assert cue_only(summary(model(("neutral", 0.32), ("happiness", 0.45)))) == {
         "camera_quality": "good", "affect": CUE,
     }
 
@@ -147,7 +156,8 @@ def test_user_history_continues_after_visual_cue_expires(store):
 
     expected = [{"camera_quality": "good", "affect": CUE},
                 {"camera_quality": "good"}, {"camera_quality": "unavailable"}]
-    assert [ctx["observations"] for ctx in generated] == reviewed == expected
+    assert [cue_only(ctx["observations"]) for ctx in generated] == expected
+    assert [cue_only(observed) for observed in reviewed] == expected
     assert generated[-1]["route"] == "practice"
     assert service.list_memories("affect-case") == []
 

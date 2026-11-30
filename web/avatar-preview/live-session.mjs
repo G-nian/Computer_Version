@@ -3,6 +3,11 @@ import { applyFrame, createReplay } from "./replay.mjs";
 
 const keyOf = (turn, sentence) => JSON.stringify([turn, sentence]);
 const playbackTimeout = 3000;
+const MOUTH_ATTACK_MS = 22;
+const MOUTH_RELEASE_MS = 45;
+const MOUTH_SILENT_LEVEL = 0.025;
+const MOUTH_FULL_OPEN_LEVEL = 0.70;
+const MOUTH_STEPS = 32;
 
 export function mount(bootstrap, send, {
   createPlayer = createBrowserPlayer,
@@ -22,8 +27,9 @@ export function mount(bootstrap, send, {
   let voiceRequest = 0;
   let timeout;
   let mouth = "closed";
-  // 0–1 的连续开合度，页面据此平滑缩放嘴型图层，避免三档跳变。
   let mouthLevel = 0;
+  let smoothedLevel = 0;
+  let levelAt = 0;
   let transcript = "";
   let sceneBase = bootstrap.scene_id;
   let sceneTurn;
@@ -33,7 +39,7 @@ export function mount(bootstrap, send, {
 
   const player = createPlayer({ onPlayback, onLevel, onError: fallback, onTiming });
   const head = () => queue.values().next().value;
-  const publish = () => onView({ ...view, mouth, mouthLevel, transcript, connected });
+  const publish = (change) => onView({ ...view, mouth, mouthLevel, transcript, connected }, change);
   const reduce = (message) => applyFrame(view, { message });
   const message = (type, fields) => ({ ...fields, v: 1, type, session_id: bootstrap.session_id });
   const emit = (type, fields) => connected && !disposed && send(message(type, fields)) !== false;
@@ -59,7 +65,7 @@ export function mount(bootstrap, send, {
     pump();
   }
 
-  function onPlayback(turn, sentence, state, time) {
+  function onPlayback(turn, sentence, state, time = performance.now()) {
     if (disposed) return;
     const key = keyOf(turn, sentence);
     if (state === "cancelled") {
@@ -71,7 +77,8 @@ export function mount(bootstrap, send, {
     if (state === "started") {
       spoken.add(key);
       mouth = "slightly_open";
-      mouthLevel = 0.12;
+      mouthLevel = smoothedLevel = 0.08;
+      levelAt = time;
       reduce(message("reply.playback", { turn_id: turn, sentence_id: sentence, state }));
       if (speakingExpression) view.expression = speakingExpression;
       publish();
@@ -82,15 +89,26 @@ export function mount(bootstrap, send, {
     }
   }
 
-  function onLevel(turn, sentence, value) {
+  function onLevel(turn, sentence, value, time = performance.now()) {
     if (disposed || view.playback !== keyOf(turn, sentence)) return;
-    const nextLevel = Math.max(0, Math.min(1, Number(value) || 0));
-    const next = nextLevel >= 0.48 ? "wide" : nextLevel >= 0.035 ? "slightly_open" : "closed";
-    // 档位没变时也把连续值推下去，嘴型靠缩放而不是整图跳档。
-    if (mouth === next && Math.abs(mouthLevel - nextLevel) < 0.02) return;
+    const level = Math.max(0, Math.min(1, Number(value) || 0));
+    const elapsed = Math.max(0, time - levelAt);
+    const response = level > smoothedLevel ? MOUTH_ATTACK_MS : MOUTH_RELEASE_MS;
+    smoothedLevel = level + (smoothedLevel - level) * Math.exp(-elapsed / response);
+    levelAt = time;
+
+    // 分开进入和退出的阈值，避免音量在边界小幅波动时来回切换嘴型。
+    const wideThreshold = mouth === "wide" ? 0.38 : 0.50;
+    const openThreshold = mouth === "closed" ? 0.05 : MOUTH_SILENT_LEVEL;
+    let next = "closed";
+    if (smoothedLevel >= wideThreshold) next = "wide";
+    else if (smoothedLevel >= openThreshold) next = "slightly_open";
+    const normalized = Math.min(1, (smoothedLevel - MOUTH_SILENT_LEVEL) / (MOUTH_FULL_OPEN_LEVEL - MOUTH_SILENT_LEVEL));
+    const opening = next === "closed" ? 0 : Math.max(1, Math.round(normalized * MOUTH_STEPS)) / MOUTH_STEPS;
+    if (mouth === next && mouthLevel === opening) return;
     mouth = next;
-    mouthLevel = nextLevel;
-    publish();
+    mouthLevel = opening;
+    publish("mouth");
   }
 
   function fallback(turn, sentence, reason) {
@@ -196,17 +214,17 @@ export function mount(bootstrap, send, {
       }
       case "reply.audio": {
         const entry = queue.get(key);
-        if (!entry?.voice || entry.fallback || entry.final || event.seq < entry.nextSeq) break;
+        if (!entry?.voice || entry.fallback || entry.final || event.seq < entry.nextSeq) return;
         if (event.seq !== entry.nextSeq || (entry.rate && entry.rate !== event.sample_rate)) {
           fallback(turn, event.sentence_id, "语音块不完整，已显示字幕。");
-          break;
+          return;
         }
         entry.nextSeq += 1;
         entry.rate = event.sample_rate;
         entry.final = event.is_last;
         entry.frames.push(event);
         if (entry === head()) pump();
-        break;
+        return;
       }
       case "session.error":
         if (["TTS_UNAVAILABLE", "AUDIO_GAP"].includes(event.code) && event.sentence_id) {

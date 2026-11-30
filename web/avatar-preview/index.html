@@ -30,6 +30,21 @@
       <p id="notice" role="status" hidden></p>
     </section>
     <section class="controls" aria-label="预览控制">
+      <section id="vision-panel" aria-labelledby="vision-title" hidden>
+        <h2 id="vision-title">微表情识别</h2>
+        <div id="camera-frame" data-camera="off">
+          <video id="observation-video" muted playsinline></video>
+          <p id="camera-placeholder">摄像头未开启</p>
+        </div>
+        <p id="vision-summary" class="hint">摄像头未开启</p>
+        <p class="hint">识别结果只作为下一轮对话的弱参考，不替代你自己的表达。</p>
+        <dl id="vision-metrics" class="metric-grid" aria-label="视觉指标"></dl>
+        <details class="session-details">
+          <summary>CV 参数</summary>
+          <dl id="vision-cv" class="metric-grid" aria-label="CV 参数"></dl>
+          <ol id="vision-events" aria-label="视觉事件记录"></ol>
+        </details>
+      </section>
       <div id="live-controls" hidden>
         <p id="connection-status" class="hint" role="status">等待会话连接</p>
         <form id="conversation-form">
@@ -65,7 +80,6 @@
           </form>
         </section>
         <p id="transcript" class="hint" aria-live="polite" hidden></p>
-        <video id="observation-video" muted playsinline hidden></video>
         <details class="session-details">
           <summary>联调时间轴</summary>
           <output id="timing-output" aria-live="polite"></output>

@@ -12,25 +12,8 @@ A Project Designed for Computer Version Course Coverd by Grade 2026 Group No.1 Y
 - [PyCharm 环境与依赖](docs/development-environment.md)及[完整 Demo 基线和验收](docs/demo-development-baseline.md)
 - [Flask 启动、模块接入与联调验收](docs/text-integration.md)
 
-## 2D 数字人本地运行
+## 启动普绪喀
 
-按 [开发环境说明](docs/development-environment.md) 准备并启用项目的 `.venv`，然后在仓库根目录运行以下命令。
+安装 `requirements.txt` 后运行 `python -m app`。Windows 的 `start-avatar.cmd` 调用同一入口。默认监听本机 `127.0.0.1:8421`；跨设备演示使用 HTTPS/WSS，配置步骤见 [Flask 启动与验收](docs/text-integration.md)。
 
-### 离线预览
-
-```sh
-python tools/avatar_preview.py --open
-```
-
-在浏览器打开 [离线预览](http://127.0.0.1:5051/)，可手动切换表情、眼睑、嘴型和场景，也可回放四个联调样例。Windows 可双击 `start-avatar.cmd` 启动。
-
-### 实时演示
-
-```sh
-python -m pip install -r requirements-live.txt
-python tools/avatar_preview.py --live --open
-```
-
-打开 [实时演示](http://127.0.0.1:5052/)。勾选「对白声音」后，发送文字可播放固定中文样音，播报中可点「打断」。勾选「环境声」后，发送「我想练习怎么开场」可检查灯光和环境声过渡。Windows 安装依赖后也可在 PowerShell 运行 `.\start-avatar.cmd --live`。
-
-运行 `python tools/replay_contract.py` 可检查四个协议样例。实时服务启动后，可用 Node.js 22 或更高版本及 Edge 或 Chromium 运行 `node tools/verify_live.mjs`，复跑本机浏览器验收。素材和团队接入方式见 [2D 素材说明](docs/avatar-artwork.md) 与 [接入和本机实测记录](docs/live-verification.md)。
+离线协议回放运行 `python tools/replay_contract.py`。数字人与固定样音的旧流程保留为独立的 [开发验收工具](docs/live-verification.md)。

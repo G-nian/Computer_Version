@@ -4,6 +4,7 @@ import { createConnection } from "./connection.mjs";
 import { bindDevices } from "./devices.mjs";
 import { createLivePanel } from "./live-panel.mjs";
 import { mount as mountSession } from "./live-session.mjs";
+import { createVisionPanel } from "./vision-panel.mjs";
 
 const manifestUrl = new URL("/assets/avatar/manifest.json", location.href);
 const sceneUrl = new URL("/assets/scene/manifest.json", location.href);
@@ -67,6 +68,12 @@ let liveSession;
 let connection;
 let devices;
 let lastDrawing;
+let visionPanel;
+let sessionClock;
+let blink = false;
+let blinkTimer = null;
+let blinkInner = null;
+let disposed = false;
 
 async function readJson(url) {
   const response = await fetch(url);
@@ -162,6 +169,26 @@ function drawPlaceholder(pose) {
   ellipse(x, y, halfWidth * mouthShape[0], mouthShape[1] * unit, "#784a47");
 }
 
+// 嘴型图层按开合度纵向缩放，播报时连续变化；未播放时原样绘制。
+const drawMouth = (path, pose) => {
+  const layer = images.get(path);
+  if (!layer) return;
+  const level = Number.isFinite(pose.level) ? Math.max(0, Math.min(1, pose.level)) : null;
+  if (level === null || pose.mouth === "closed") {
+    context.drawImage(layer, 0, 0);
+    return;
+  }
+  const { left_mouth_corner: left, right_mouth_corner: right } = manifest.anchors;
+  const x = (left.x + right.x) / 2;
+  const y = (left.y + right.y) / 2;
+  const scale = 0.92 + Math.min(level, 0.6) * 0.8;
+  context.save();
+  context.translate(x, y);
+  context.scale(1, scale);
+  context.drawImage(layer, -x, -y);
+  context.restore();
+};
+
 function drawAvatar(pose) {
   context.clearRect(0, 0, canvas.width, canvas.height);
   const expression = manifest.expressions[pose.expression];
@@ -174,11 +201,11 @@ function drawAvatar(pose) {
     if (pose.eyelid !== "open") delete layers.pupils;
     const eyelid = expression.eyelids?.[pose.eyelid] ?? manifest.eyelids[pose.eyelid];
     const mouth = expression.mouths?.[pose.mouth] ?? manifest.mouths[pose.mouth];
-    const paths = [...Object.values(layers), eyelid, mouth];
-    for (const path of paths) {
+    for (const path of [...Object.values(layers), eyelid]) {
       const layer = images.get(path);
       if (layer) context.drawImage(layer, 0, 0);
     }
+    drawMouth(mouth, pose);
   }
 
   if (!anchors.checked) return;
@@ -194,7 +221,8 @@ function render() {
   const displayed = liveMode ? liveView : view;
   const pose = liveMode || example
     ? {
-        ...displayed, eyelid: "open",
+        ...displayed, eyelid: liveMode && blink ? "half" : "open",
+        level: liveMode ? (displayed.mouthLevel ?? 0) : undefined,
         mouth: liveMode ? liveView.mouth : displayed.playback ? "slightly_open" : "closed",
       }
     : Object.fromEntries(Object.entries(controls).map(([key, control]) => [key, control.value]));
@@ -215,7 +243,8 @@ function render() {
   caption.textContent = displayed.caption || "等待字幕";
   notice.hidden = !displayed.notice;
   notice.textContent = displayed.notice;
-  const drawing = [pose.expression, pose.eyelid, pose.mouth, anchors.checked, reference.checked, images.size].join("/");
+  const drawing = [pose.expression, pose.eyelid, pose.mouth,
+    Math.round((pose.level ?? 0) * 100), anchors.checked, reference.checked, images.size].join("/");
   if (drawing !== lastDrawing) {
     drawAvatar(pose);
     lastDrawing = drawing;
@@ -237,7 +266,13 @@ function render() {
   }
 }
 
-function setupLivePanel() {
+function setupLivePanel(bootstrap) {
+  visionPanel ??= createVisionPanel();
+  // 后端关掉视觉、或浏览器拿不到摄像头（非安全上下文）时不显示面板，
+  // 免得出一个没有开关、永远打不开的“摄像头未开启”死面板。
+  if (bootstrap) {
+    visionPanel.show(Boolean(bootstrap.features?.vision) && Boolean(navigator.mediaDevices));
+  }
   if (livePanel) return;
   document.querySelector("#live-controls").hidden = false;
   document.querySelector("#offline-mode").hidden = true;
@@ -264,7 +299,8 @@ export function mount(bootstrap, send, adapters = {}) {
   liveSession?.dispose();
   pause();
   liveMode = true;
-  setupLivePanel();
+  disposed = false;
+  setupLivePanel(bootstrap);
   livePanel.setup(bootstrap);
   liveView = { ...createReplay(), scene: bootstrap.scene_id, mouth: "closed" };
   liveSession = mountSession(bootstrap, send, {
@@ -282,7 +318,35 @@ export function mount(bootstrap, send, adapters = {}) {
     },
     onTiming: (mark) => livePanel.timing(mark),
   });
-  devices = bindDevices(bootstrap, liveSession, adapters);
+  // 直接用王杰的 startVision：seq 与协议头由 devices/live-session 补。
+  // 视觉与 input.audio 必须共用同一个页面时钟；clock.js 只取一次原点，
+  // 谁先加载都行，两侧 t_ms 因此可比。取整是契约要求（非负整数）。
+  const startVision = adapters.startVision ?? (async (video, onObservation) => {
+    const runtime = await import("/vision/runtime/index.js");
+    sessionClock ??= import("/wanghao/web/audio/clock.js")
+      .then(({ nowMs }) => nowMs)
+      .catch(() => () => performance.now());
+    const now = await sessionClock;
+    return runtime.startVision(
+      video,
+      (observation) => {
+        const rounded = { ...observation, t_ms: Math.round(observation.t_ms) };
+        visionPanel?.updateObservation(rounded);
+        onObservation(rounded);
+      },
+      {
+        now,
+        onError: (message) => {
+          console.warn("视觉运行时：", message);
+          visionPanel?.setError(message);
+        },
+        onDebug: (snapshot) => visionPanel?.updateDebug(snapshot),
+        onCalibration: (result) => visionPanel?.updateCalibration(result),
+        onStats: (stats) => visionPanel?.updateStats(stats),
+      },
+    );
+  });
+  devices = bindDevices(bootstrap, liveSession, { ...adapters, startVision });
   render();
   return liveSession;
 }
@@ -292,6 +356,10 @@ export function applyEvent(event) {
 }
 
 export function dispose() {
+  disposed = true;
+  clearTimeout(blinkTimer);
+  clearTimeout(blinkInner);
+  blink = false;
   connection?.dispose();
   connection = undefined;
   devices?.dispose();
@@ -304,6 +372,28 @@ export function dispose() {
 function pause() {
   clearInterval(timer);
   timer = null;
+}
+
+// 说话以外的时间里偶尔眨一下眼，避免角色看起来像一张静止贴图。
+function scheduleBlink() {
+  clearTimeout(blinkTimer);
+  blinkTimer = setTimeout(() => {
+    if (disposed || !liveMode || document.hidden) {
+      if (!disposed) scheduleBlink();
+      return;
+    }
+    blink = true;
+    lastDrawing = null;
+    render();
+    blinkInner = setTimeout(() => {
+      blinkInner = null;
+      if (disposed) return;
+      blink = false;
+      lastDrawing = null;
+      render();
+      scheduleBlink();
+    }, 110);
+  }, 2600 + Math.random() * 3600);
 }
 
 function restart() {
@@ -430,6 +520,7 @@ async function initialize() {
       onUnconfirmed: (texts) => livePanel.recoverDraft(texts),
     });
     connection.open();
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) scheduleBlink();
     window.addEventListener("pagehide", dispose, { once: true });
   }
 }

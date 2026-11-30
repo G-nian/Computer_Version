@@ -12,6 +12,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from .deadline import provider_deadline, remaining
+
 PROMPTS = Path(__file__).with_name("prompts")
 
 
@@ -53,8 +55,8 @@ class ChatProvider:
                    token=os.getenv("CONVERSATION_TOKEN"),
                    timeout=float(os.getenv("CONVERSATION_TIMEOUT", "5")))
 
-    def _chat(self, model, prompt, data, max_tokens):
-        payload = {"model": model, "temperature": 0, "max_tokens": max_tokens,
+    def _chat(self, model, prompt, data, max_tokens, temperature=0):
+        payload = {"model": model, "temperature": temperature, "max_tokens": max_tokens,
                    "stream": False, "messages": [
                        {"role": "system", "content": prompt},
                        {"role": "user", "content": json.dumps(data, ensure_ascii=False)}]}
@@ -62,7 +64,10 @@ class ChatProvider:
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
         req = Request(self.endpoint, data=json.dumps(payload).encode(), headers=headers, method="POST")
-        with self.transport(req, timeout=self.timeout) as response:
+        timeout = min(self.timeout, remaining(provider_deadline.get()))
+        if timeout <= 0:
+            raise TimeoutError("回复模型预算已用完。")
+        with self.transport(req, timeout=timeout) as response:
             body = response.read(262145)
         if len(body) > 262144:
             raise ValueError("供应商响应过大。")
@@ -74,7 +79,8 @@ class ChatProvider:
         return result
 
     def generate(self, context):
-        return self._chat(self.model, self.generate_prompt, context, 320)
+        # 0.5：保留人格感和措辞变化，又不至于跑题；审核仍用 temperature=0。
+        return self._chat(self.model, self.generate_prompt, context, 600, temperature=0.5)
 
     def review(self, context, candidate):
         decision = self._chat(self.reviewer_model, self.review_prompt,

@@ -10,6 +10,8 @@ from queue import Empty, Queue, SimpleQueue
 import re
 from threading import BoundedSemaphore, Event, Lock
 from time import monotonic
+
+from conversation.deadline import DELIVERY_MARGIN_SECONDS, TURN_SECONDS
 from uuid import uuid4
 
 from simple_websocket import ConnectionClosed
@@ -55,6 +57,8 @@ class LogicalSession:
         self.audio_seq = -1
         self.vision_seq = -1
         self.vision_at = 0.0
+        # 最近几帧视觉判据，只作为下一轮对话的弱线索；不落库、不回传页面。
+        self.observations = deque(maxlen=8)
 
     def stop_turn(self):
         if self.active is not None:
@@ -66,9 +70,13 @@ class LogicalSession:
             self.active = None
 
     def context(self, turn_id, input_id=None):
+        now = monotonic()
         return {
             "user_id": self.user_id, "session_id": self.id, "turn_id": turn_id,
             "input_id": input_id, "background": {}, "history": list(self.history),
+            # 只带最近 12 秒的判据，避免很久以前的画面影响这一轮。
+            "observations": [dict(item) for item in self.observations
+                             if now - item["at"] <= 12 and item["event"] != "unavailable"],
         }
 
 
@@ -237,7 +245,8 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
             cancel(logical.active.id, "barge_in" if reason == "voice_input" else "new_input")
         turn.ctx = logical.context(turn.id, input_id)
         turn.text = text
-        turn.deadline = monotonic() + 12
+        turn.deadline = monotonic() + TURN_SECONDS
+        turn.ctx["provider_deadline"] = turn.deadline - DELIVERY_MARGIN_SECONDS
         turn.future = registry.submit(service.respond, turn.ctx, text, turn.cancelled.is_set)
         if turn.future is None:
             error("MODEL_TIMEOUT", "服务繁忙，请重试。", retryable=True)
@@ -254,11 +263,12 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
         turn = logical.active
         if turn is None or turn.future is None:
             return
+        if monotonic() >= turn.deadline:
+            logical.stop_turn()
+            state(turn.id, "ready", "reply_failed")
+            error("MODEL_TIMEOUT", "回复等待超时，请重新发送。", retryable=True, turn_id=turn.id)
+            return
         if not turn.future.done():
-            if monotonic() >= turn.deadline:
-                logical.stop_turn()
-                state(turn.id, "ready", "reply_failed")
-                error("MODEL_TIMEOUT", "回复等待超时，请重新发送。", retryable=True, turn_id=turn.id)
             return
         try:
             reply = turn.future.result()
@@ -380,6 +390,18 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
             usable = (frame["quality"] == "good" and frame["confidence"] >= 0.5
                       and frame["event"] in {"mouth_motion", "head_turn"})
             logical.vision_at = monotonic() if usable else 0.0
+            if frame["event"] == "unavailable":
+                # 关掉摄像头等于撤回同意：此前缓存的判据一律丢弃，
+                # 不能因为 12 秒时间窗还没过就继续带给生成/审核模型。
+                logical.observations.clear()
+            summary = {"event": frame["event"], "quality": frame["quality"],
+                       "confidence": frame["confidence"], "at": monotonic()}
+            # 训练侧分类器的标签（若已接入）随帧带上；缺省时只有行为判据。
+            if frame.get("labels"):
+                summary["labels"] = [dict(item) for item in frame["labels"][:8]]
+            if frame.get("model_version"):
+                summary["model_version"] = frame["model_version"]
+            logical.observations.append(summary)
 
     try:
         raw = ws.receive(timeout=5)

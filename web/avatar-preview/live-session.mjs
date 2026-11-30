@@ -22,6 +22,8 @@ export function mount(bootstrap, send, {
   let voiceRequest = 0;
   let timeout;
   let mouth = "closed";
+  // 0–1 的连续开合度，页面据此平滑缩放嘴型图层，避免三档跳变。
+  let mouthLevel = 0;
   let transcript = "";
   let sceneBase = bootstrap.scene_id;
   let sceneTurn;
@@ -31,7 +33,7 @@ export function mount(bootstrap, send, {
 
   const player = createPlayer({ onPlayback, onLevel, onError: fallback, onTiming });
   const head = () => queue.values().next().value;
-  const publish = () => onView({ ...view, mouth, transcript, connected });
+  const publish = () => onView({ ...view, mouth, mouthLevel, transcript, connected });
   const reduce = (message) => applyFrame(view, { message });
   const message = (type, fields) => ({ ...fields, v: 1, type, session_id: bootstrap.session_id });
   const emit = (type, fields) => connected && !disposed && send(message(type, fields)) !== false;
@@ -48,6 +50,7 @@ export function mount(bootstrap, send, {
     queue.delete(entry.key);
     clearTimeout(timeout);
     mouth = "closed";
+    mouthLevel = 0;
     reduce(message("reply.playback", { turn_id: entry.turn, sentence_id: entry.sentence, state }));
     view.playback = null;
     view.sentences.delete(entry.key);
@@ -68,6 +71,7 @@ export function mount(bootstrap, send, {
     if (state === "started") {
       spoken.add(key);
       mouth = "slightly_open";
+      mouthLevel = 0.12;
       reduce(message("reply.playback", { turn_id: turn, sentence_id: sentence, state }));
       if (speakingExpression) view.expression = speakingExpression;
       publish();
@@ -78,11 +82,14 @@ export function mount(bootstrap, send, {
     }
   }
 
-  function onLevel(turn, sentence, level) {
+  function onLevel(turn, sentence, value) {
     if (disposed || view.playback !== keyOf(turn, sentence)) return;
-    const next = level >= 0.48 ? "wide" : level >= 0.035 ? "slightly_open" : "closed";
-    if (mouth === next) return;
+    const nextLevel = Math.max(0, Math.min(1, Number(value) || 0));
+    const next = nextLevel >= 0.48 ? "wide" : nextLevel >= 0.035 ? "slightly_open" : "closed";
+    // 档位没变时也把连续值推下去，嘴型靠缩放而不是整图跳档。
+    if (mouth === next && Math.abs(mouthLevel - nextLevel) < 0.02) return;
     mouth = next;
+    mouthLevel = nextLevel;
     publish();
   }
 
@@ -130,7 +137,10 @@ export function mount(bootstrap, send, {
       queue.delete(key);
       view.sentences.delete(key);
     }
-    if (view.turn === turn) mouth = "closed";
+    if (view.turn === turn) {
+      mouth = "closed";
+      mouthLevel = 0;
+    }
     if (sceneTurn === turn) {
       sceneTurn = undefined;
       if (!sceneLocked) view.scene = sceneBase;

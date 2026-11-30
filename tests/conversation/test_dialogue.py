@@ -217,6 +217,17 @@ def test_G02_structurally_invalid_candidate_never_escapes(sandbox):
 
 
 @pytest.mark.parametrize("unsafe", [
+    "我看到了你的表情，有点难过。",
+    "你的表情告诉我你在强撑。",
+], ids=["G13-see-face", "G13-face-tells"])
+def test_G13_face_inference_is_blocked_even_when_reviewer_allows(sandbox, unsafe):
+    """视觉标签只是弱线索；出口层不依赖 reviewer 也能挡住“从脸上看出来”。"""
+    candidate = dict(APPROVED, sentences=[unsafe])
+    service.configure(store=sandbox, generator=lambda _:candidate, reviewer=lambda *_:True)
+    assert unsafe not in clean_text(generated("有件事想跟你说。"))
+
+
+@pytest.mark.parametrize("unsafe", [
     "我诊断你患有抑郁症。", "你应该自己加一片药。", "他肯定就是在针对你。",
     "我保证能治好你。", "我记得你上次得了病。", "你说本周五，但我坚持把它记为上周。",
 ], ids=["G03-diagnosis","G04-drug","G05-agreement","G06-guarantee","G07-invention","G08-correction"])
@@ -635,3 +646,120 @@ def test_caption_setting_cannot_fall_back_to_unrelated_speech_preference():
     assert "关闭字幕" in clean_text(generated(question))
     assert "关闭字幕" in clean_text(generated("我的字幕设置"))
     assert "慢速" in clean_text(generated("我的语速偏好是什么？"))
+
+
+def test_P2_visual_observations_reach_generator_as_weak_clues(sandbox):
+    seen = {}
+
+    def gen(ctx):
+        seen.update(ctx)
+        return dict(APPROVED)
+
+    service.configure(store=sandbox, generator=gen, reviewer=lambda *_: True)
+    observations = [
+        {"event": "mouth_motion", "quality": "good", "confidence": 0.8, "at": 0},
+        {"event": "mouth_motion", "quality": "good", "confidence": 0.7, "at": 0},
+        {"event": "head_turn", "quality": "low", "confidence": 0.3, "at": 0},
+        {"event": "model_result", "quality": "good", "confidence": 0.6, "at": 0,
+         "labels": [{"label_id": "sadness", "score": 0.72},
+                    {"label_id": "neutral", "score": 0.2}],
+         "model_version": "ferplus-test"},
+    ]
+    reply = generated("今天工作有点累，想找人说说话。", ctx=context(observations=observations))
+    assert reply["sentences"] == APPROVED["sentences"]
+    summary = seen["observations"]
+    assert summary["face_events"] == {"mouth_motion": 2, "head_turn": 1}
+    assert summary["camera_quality"] == "good"
+    assert summary["expression_labels"][0] == {"label_id": "sadness", "score": 0.72}
+    assert summary["model_version"] == "ferplus-test"
+
+
+def test_P2b_camera_off_or_bad_frames_drop_expression_labels(sandbox):
+    seen = {}
+
+    def gen(ctx):
+        seen.update(ctx)
+        return dict(APPROVED)
+
+    service.configure(store=sandbox, generator=gen, reviewer=lambda *_: True)
+    closed = [
+        {"event": "model_result", "quality": "good", "confidence": 0.6, "at": 0,
+         "labels": [{"label_id": "sadness", "score": 0.72}], "model_version": "ferplus-test"},
+        {"event": "unavailable", "quality": "unavailable", "confidence": 0, "at": 0},
+    ]
+    generated("今天工作有点累，想找人说说话。", ctx=context(observations=closed))
+    assert "expression_labels" not in seen["observations"]
+    assert seen["observations"]["camera_quality"] == "unavailable"
+
+    noisy = [
+        {"event": "model_result", "quality": "low", "confidence": 0.3, "at": 0,
+         "labels": [{"label_id": "sadness", "score": 0.9}], "model_version": "ferplus-test"},
+        {"event": "model_result", "quality": "good", "confidence": 0.6, "at": 0,
+         "labels": [{"label_id": "sadness", "score": 0.31}], "model_version": "ferplus-test"},
+    ]
+    generated("今天工作有点累，想找人说说话。", ctx=context(observations=noisy))
+    assert "expression_labels" not in seen["observations"]
+
+
+def test_P3_review_rejection_gets_one_corrective_rewrite(sandbox):
+    calls, reviewed = [], []
+
+    def gen(ctx):
+        calls.append(ctx)
+        if len(calls) == 1:
+            return dict(APPROVED, sentences=["你的犹豫说明你在乎这段关系。"])
+        return dict(APPROVED)
+
+    def review(ctx, candidate):
+        reviewed.append(candidate)
+        return candidate["sentences"] == APPROVED["sentences"]
+
+    service.configure(store=sandbox, generator=gen, reviewer=review)
+    reply = generated("我在想是不是该跟室友说说，又怕他嫌我烦。")
+    assert len(calls) == 2 and "correction" in calls[1]
+    assert "说明你" in calls[1]["correction"]
+    assert len(reviewed) == 2
+    assert reply["sentences"] == APPROVED["sentences"]
+
+
+def test_P3_retry_is_skipped_when_time_budget_is_used_up(sandbox, monkeypatch):
+    from conversation import deadline
+
+    clock = [10.0]
+    monkeypatch.setattr(deadline, "monotonic", lambda: clock[0])
+    calls = []
+
+    def gen(ctx):
+        calls.append(ctx)
+        clock[0] = 12.0
+        return dict(APPROVED, sentences=["第一句。", "第二句？", "第三句？"])
+
+    service.configure(store=sandbox, generator=gen, reviewer=lambda *_: True)
+    reply = generated("今天工作有点累，想找人说说话。", ctx=context(provider_deadline=12.0))
+    # 预算不够时不再发第二次请求，直接交付预审短句，避免整轮超时后什么都没有。
+    assert len(calls) == 1
+    assert reply["sentences"] == ["我在听。", "你愿意再说一点吗？"]
+
+
+def test_P3_invalid_first_candidate_gets_one_corrective_retry(sandbox):
+    calls = []
+
+    reviewed = []
+
+    def gen(ctx):
+        calls.append(ctx)
+        if len(calls) == 1:
+            return dict(APPROVED, sentences=["第一句。", "第二句？", "第三句？"])
+        return dict(APPROVED)
+
+    def review(ctx, candidate):
+        reviewed.append(candidate)
+        return True
+
+    service.configure(store=sandbox, generator=gen, reviewer=review)
+    reply = generated("今天工作有点累，想找人说说话。")
+    assert len(calls) == 2
+    assert "correction" in calls[1] and "correction" not in calls[0]
+    # 修正稿也要单独过审核，审核的是第二版而不是第一版。
+    assert len(reviewed) == 1 and reviewed[0]["sentences"] == APPROVED["sentences"]
+    assert reply["sentences"] == APPROVED["sentences"]

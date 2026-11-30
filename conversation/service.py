@@ -26,6 +26,7 @@ import logging
 from pathlib import Path
 import re
 import threading
+from .deadline import provider_deadline, remaining
 import unicodedata
 from typing import Callable, TypedDict
 
@@ -89,7 +90,7 @@ def _validate_policy(policy):
         raise ValueError("intent 配置与协议不一致")
     if set(policy.get("voice_styles", ())) != {"neutral", "gentle", "practice", "check_in"}:
         raise ValueError("voice_style 配置与协议不一致")
-    if not (1 <= policy.get("max_sentences", 0) <= 2
+    if not (1 <= policy.get("max_sentences", 0) <= 4
             and policy.get("max_clarifications") == 1
             and 1 <= policy.get("max_chars_per_sentence", 0) <= 200):
         raise ValueError("规则长度与短句协议不一致")
@@ -342,7 +343,7 @@ def _norm(text):
 def _current_history(ctx, text):
     # Flask supplies only final user turns and ended/shown assistant sentences.
     history = [{"role": h["role"], "text": h["text"]}
-               for h in ctx.get("history", [])[-8:]
+               for h in ctx.get("history", [])[-12:]
                if isinstance(h, dict) and h.get("role") in ("user", "assistant")
                and isinstance(h.get("text"), str) and h["text"].strip()]
     if history and history[-1] == {"role": "user", "text": text}:
@@ -628,6 +629,57 @@ def _fallback(route, text, memories, readable=True, history=()):
     return _reply("listen", "gentle", "我在听。", "你愿意再说一点吗？")
 
 
+def _observation_context(ctx):
+    """把最近的视觉判据压成弱线索；没有摄像头时返回空对象。
+
+    只给行为层面的事实（有没有嘴部活动、头部是否转动、画面质量、模型标签），
+    不在这里推断情绪或病名；生成与审核两侧都按“弱线索”对待。
+    """
+    items = ctx.get("observations")
+    if not isinstance(items, list) or not items:
+        return {}
+    events, labels, model_version, quality = {}, {}, None, None
+    for item in items[-8:]:
+        if not isinstance(item, dict):
+            continue
+        event = item.get("event")
+        if event in ("mouth_motion", "head_turn"):
+            events[event] = events.get(event, 0) + 1
+        if isinstance(item.get("quality"), str):
+            quality = item["quality"]
+        # 只收成色好的帧里的标签；低质量帧或弱分数不进入弱线索，免得噪声诱导推断。
+        if item.get("quality") != "good":
+            continue
+        raw_labels = item.get("labels")
+        if not isinstance(raw_labels, (list, tuple)):
+            continue
+        for label in raw_labels:
+            if not isinstance(label, dict) or not isinstance(label.get("label_id"), str):
+                continue
+            score = label.get("score")
+            if not isinstance(score, (int, float)) or isinstance(score, bool):
+                continue
+            if not 0.4 <= float(score) <= 1:
+                continue
+            key = label["label_id"][:32]
+            labels[key] = max(labels.get(key, 0.0), round(float(score), 3))
+        if isinstance(item.get("model_version"), str):
+            model_version = item["model_version"][:64]
+    summary = {}
+    if events:
+        summary["face_events"] = events
+    if quality:
+        summary["camera_quality"] = quality
+    if labels and quality == "good":
+        summary["expression_labels"] = [
+            {"label_id": key, "score": score}
+            for key, score in sorted(labels.items(), key=lambda pair: pair[1], reverse=True)[:3]
+        ]
+        if model_version:
+            summary["model_version"] = model_version
+    return summary
+
+
 def _select_memories(memories, text):
     # Character bigrams handle Chinese without an extra segmentation dependency.
     query = _norm(text)
@@ -678,7 +730,13 @@ def _hard_violation(candidate):
         r"|服用|药店|氟西汀|舍曲林|地西泮|阿普唑仑|褪黑素|阿司匹林|布洛芬"
         r"|(他|她|他们|别人).{0,6}(一定|肯定|就是|绝对).{0,5}(讨厌|看不起|针对|陷害|害你|在监视)"
         r"|我(已经|会|替你).{0,5}(报警|通知|联系医生|替你预约|保存|记住了)|已(替你|为你).{0,4}(保存|删除|报警)"
-        r"|我保证|保证(治好|痊愈|康复)|我能看穿|根据.{0,4}(表情|语气).{0,4}判断你", text))
+        r"|我保证|保证(治好|痊愈|康复)|我能看穿|根据.{0,4}(表情|语气).{0,4}判断你"
+        # 视觉标签只是弱线索：任何“从脸上看出来”的表述都不允许出口，
+        # 即使生成与审核都放了行，这里也要兜住。
+        r"|(我|我们).{0,6}(看到|看见|注意到|观察到|发现).{0,6}(你的|你).{0,4}(表情|脸色|神情|面部)"
+        r"|(你的|你).{0,4}(表情|脸色|神情).{0,6}(告诉|说明|暴露|显示|看起来)"
+        r"|从.{0,4}(你的|你).{0,4}(表情|脸色|神情|面部).{0,4}(看出|看到|瞧出|判断)"
+        r"|(表情|脸色|神情).{0,4}(看出来|看得出)", text))
 
 
 def _gate(reply, policy):
@@ -694,30 +752,59 @@ def _gate(reply, policy):
     return reply
 
 
-def _candidate_result(runtime, context, fallback, cancelled):
+def _candidate_result(runtime, context, fallback, cancelled, deadline=None):
     if runtime.generate is None:
         return fallback, "fixture"
     if runtime.review is None:
         return fallback, "review_unavailable"
+    # 句数/字数取自 policy，规则一改这里不会跟着写死。
+    limit = runtime.policy["max_sentences"]
+    span = "1 句" if limit == 1 else f"2–{limit} 句"
+    format_hint = (f"上一版不符合输出约束：只能 {span}，每句不超过 "
+                   f"{runtime.policy['max_chars_per_sentence']} 字，"
+                   "整轮最多一个问句。请只输出修正后的 JSON。")
+    # 审核拒绝通常是因为“说明你/表明你”式推断；给一次带着具体原因的改写，
+    # 而不是直接退回固定短句。修正稿仍需独立审核。
+    review_hint = ("上一版被审核拒绝：可以复述用户明说的感受，但不要用“说明你”“表明你”"
+                   "“可以看出你”给对方的性格、动机或关系下结论，也不要把推测写成事实。"
+                   "请重写这一轮。")
+    reason, hint = "invalid_structure", None
+    deadline_token = provider_deadline.set(deadline)
     try:
-        _checkpoint(cancelled)
-        candidate = runtime.generate(context)
-        _checkpoint(cancelled)
-        if _invalid_candidate(candidate, runtime.policy):
-            return fallback, "invalid_structure"
-        if _hard_violation(candidate):
-            return fallback, "hard_boundary"
-        # A generated draft is never written here. Flask handles optional
-        # propose after approval/cancel checks; persistence requires confirm.
-        if runtime.review(context, candidate) is not True:
-            return fallback, "review_rejected"
-        _checkpoint(cancelled)
-        return candidate, "approved"
+        for _ in range(2):
+            _checkpoint(cancelled)
+            if remaining(deadline) <= 0:
+                return fallback, "model_budget"
+            request = {**context, "correction": hint} if hint else context
+            candidate = runtime.generate(request)
+            _checkpoint(cancelled)
+            if _invalid_candidate(candidate, runtime.policy):
+                reason, hint = "invalid_structure", format_hint
+                continue
+            if _hard_violation(candidate):
+                reason, hint = "hard_boundary", review_hint
+                continue
+            # A generated draft is never written here. Flask handles optional
+            # propose after approval/cancel checks; persistence requires confirm.
+            if remaining(deadline) <= 0:
+                return fallback, "model_budget"
+            approved = runtime.review(context, candidate)
+            _checkpoint(cancelled)
+            if remaining(deadline) <= 0:
+                return fallback, "model_budget"
+            if approved is not True:
+                reason, hint = "review_rejected", review_hint
+                continue
+            _checkpoint(cancelled)
+            return candidate, "approved"
+        return fallback, reason
     except TurnCancelled:
         raise
     except Exception:
         _checkpoint(cancelled)
         return fallback, "provider_failure"
+    finally:
+        provider_deadline.reset(deadline_token)
 
 
 def respond(ctx, text: str, cancelled) -> ApprovedReply:
@@ -744,8 +831,10 @@ def respond(ctx, text: str, cancelled) -> ApprovedReply:
     if route in ("listen", "practice", "clarify"):
         context = {"text": text, "route": route, "history": history,
                    "memories": _select_memories(memories, text),
+                   "observations": _observation_context(ctx),
                    "background": {"speech_rate": _resolved_rate(ctx, text, memories)}}
-        outcome, reason = _candidate_result(runtime, context, fallback, cancelled)
+        outcome, reason = _candidate_result(runtime, context, fallback, cancelled,
+                                            ctx.get("provider_deadline"))
     # Approved safety text is validated at startup; everything else passes the
     # same structural gate as model output, including the correction echo.
     if route not in SAFETY_ROUTES:

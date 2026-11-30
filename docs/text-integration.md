@@ -13,12 +13,22 @@ python -X utf8 -m app
 
 默认在 Flask 的 `instance/` 保存会话签名密钥和 SQLite 文件。可用环境变量 `PSYCHE_SECRET_KEY` 与 `PSYCHE_MEMORY_DB` 指定其值或路径。此入口供单进程本机联调。
 
+## 跨设备 HTTPS / WSS
+
+统一启动入口是 `python -m app`。本机回环可直接用 HTTP/WS。跨设备监听必须提供与访问地址匹配、演示设备已信任的 PEM 证书和私钥。
+
+```powershell
+python -X utf8 -m app --host 0.0.0.0 --port 8421 --cert path/to/cert.pem --key path/to/key.pem
+```
+
+浏览器访问证书涵盖的 HTTPS 地址，网页会在同一个来源建立 WSS。签名会话 Cookie 带 `Secure`，写请求和 WebSocket 继续校验 Origin。远端模型接口同样要求 HTTPS。
+
 ## 模块开关
 
 | 能力 | 启用和验证 |
 | --- | --- |
 | 数字人页面 | 根路由自动进入数字人。要测试另一版页面与素材，可将 `PSYCHE_AVATAR_ROOT` 指到含有 `web/avatar-preview` 和 `assets` 的检出目录。`/integration` 始终可打开。 |
-| 对话模型 | 设置 `CONVERSATION_ENDPOINT`（完整的 `chat/completions` 地址）和 `CONVERSATION_MODEL`，按服务设置 `CONVERSATION_TOKEN`、`CONVERSATION_REVIEW_MODEL` 和单次请求 `CONVERSATION_TIMEOUT`。不配置时使用内置审核回复。每轮回复 2–3 句、整轮最多一个问句；模型超出格式或初稿被审核拒绝时，会带着具体原因按同一生成器重写一次，仍不合规才退回内置短句；如果 12 秒回复窗口里已没时间再生成一版，就直接交付预审短句，避免整轮超时。生成与审核是两个独立请求，修正稿同样要过审核。最近 8 条视觉观察会整理成弱线索随 context 下发，只用于节奏判断，不得据此描述用户情绪。 |
+| 对话模型 | 设置 `CONVERSATION_ENDPOINT`（完整的 `chat/completions` 地址）和 `CONVERSATION_MODEL`，按服务设置 `CONVERSATION_TOKEN`、`CONVERSATION_REVIEW_MODEL` 和单次请求 `CONVERSATION_TIMEOUT`。不配置时使用内置审核回复。每轮回复 2–3 句、整轮最多一个问句；模型超出格式或初稿被审核拒绝时，会带着具体原因按同一生成器重写一次，仍不合规才退回内置短句；12 秒从服务端接纳输入开始计时，排队、生成、审核与可能的重写共用同一截止时间。模型调用为字幕交付留 250 毫秒；预算用完时优先交付预审短句，迟到的模型结果会被丢弃。语音合成与播放有各自超时。生成与审核是两个独立请求，修正稿同样要过审核。最近 8 条视觉观察会整理成弱线索随 context 下发，只用于节奏判断，不得据此描述用户情绪。 |
 | 语音识别 | PowerShell 中执行 `$env:VOICE_ASR_BACKEND = "fixture"` 可用固定转写走一轮。安装 [识别依赖](../wanghao/requirements-asr.txt) 并准备权重后切换为 `funasr`。预热失败时保留文字。 |
 | 语音合成 | 安装团队使用的 DashScope SDK，设置 `DASHSCOPE_API_KEY`、`DASHSCOPE_API_HOST` 和 `PSYCHE_TTS_VOICE`，或沿用语音模块配置的音色。先在 `/integration` 点击「开启语音」。服务按原字幕合成，超时会保留字幕。bootstrap 的 `voices` 列出本机 `~/.cache/voice-cloud/voices.json` 里复刻好的音色（红红/小卡/小U），`voice` 是默认值；网页换音色时重发带可选 `voice` 的 `session.ready`，只影响后续句子。 |
 | 视觉 | Flask 消费正式 `vision.event`。短时有效的嘴部或转头观察可改变回合表情。低质量、过期或关闭相机时回默认。数字人页已接上王杰的 `vision/runtime`（Flask 以 `/vision/` 静态路由提供，页面勾选「摄像头」后经 `startVision` 上报（seq 与协议头由页面补全））；MediaPipe 模型与 wasm 走 jsdelivr / googleapis CDN，Worker 起不来时自动回退主线程。右侧「微表情识别」面板显示本地镜像画面、识别事件、质量/置信度，以及展开后可见的 CV 判据（原始/平滑嘴部值、阈值、窗口活动占比、视线、亮度、判定原因、校准）。这些判据只在本页展示，不走 wire contract；「情绪识别」一行只有在运行时真的产出 `model_result` 时才有标签；当前 `vision/runtime` 没有分类器入口、训练侧也未附 FER+ 权重，所以显示「未接入模型」，实际参与对话的只有行为类弱线索（嘴部活动、转头、画面质量）。关闭摄像头会清空服务端缓存，此前标签不会再进入下一轮 context。 |

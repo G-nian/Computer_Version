@@ -12,6 +12,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from .deadline import provider_deadline, remaining
+
 PROMPTS = Path(__file__).with_name("prompts")
 
 
@@ -62,7 +64,10 @@ class ChatProvider:
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
         req = Request(self.endpoint, data=json.dumps(payload).encode(), headers=headers, method="POST")
-        with self.transport(req, timeout=self.timeout) as response:
+        timeout = min(self.timeout, remaining(provider_deadline.get()))
+        if timeout <= 0:
+            raise TimeoutError("回复模型预算已用完。")
+        with self.transport(req, timeout=timeout) as response:
             body = response.read(262145)
         if len(body) > 262144:
             raise ValueError("供应商响应过大。")

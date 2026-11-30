@@ -722,15 +722,20 @@ def test_P3_review_rejection_gets_one_corrective_rewrite(sandbox):
     assert reply["sentences"] == APPROVED["sentences"]
 
 
-def test_P3_retry_is_skipped_when_time_budget_is_used_up(sandbox):
+def test_P3_retry_is_skipped_when_time_budget_is_used_up(sandbox, monkeypatch):
+    from conversation import deadline
+
+    clock = [10.0]
+    monkeypatch.setattr(deadline, "monotonic", lambda: clock[0])
     calls = []
 
     def gen(ctx):
         calls.append(ctx)
+        clock[0] = 12.0
         return dict(APPROVED, sentences=["第一句。", "第二句？", "第三句？"])
 
     service.configure(store=sandbox, generator=gen, reviewer=lambda *_: True)
-    reply = generated("今天工作有点累，想找人说说话。", ctx=context(turn_budget_s=0))
+    reply = generated("今天工作有点累，想找人说说话。", ctx=context(provider_deadline=12.0))
     # 预算不够时不再发第二次请求，直接交付预审短句，避免整轮超时后什么都没有。
     assert len(calls) == 1
     assert reply["sentences"] == ["我在听。", "你愿意再说一点吗？"]

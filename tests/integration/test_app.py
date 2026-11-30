@@ -401,3 +401,90 @@ def test_chat_memory_and_vision(app, origin):
         "text": "语速慢一点", "revision": 1,
     }]
     assert b.get("/api/memories").json == {"items": []}
+
+
+def test_affect_websocket_supersession_expiry_and_reconnect(app, origin, monkeypatch):
+    # Both vision age and the shared response budget use the same test clock.
+    now = 1000.0
+    monkeypatch.setattr("app.transport.monotonic", lambda: now)
+    monkeypatch.setattr("conversation.deadline.monotonic", lambda: now)
+    captured, decisions = [], []
+    spoken = "可以接着聊这件事。"
+
+    def generate(ctx):
+        captured.append(ctx["observations"])
+        return {"intent": "listen", "voice_style": "gentle",
+                "sentences": [spoken], "memory_draft": None}
+
+    service.configure(store=app.extensions["psyche_memory"], generator=generate,
+                      reviewer=lambda *_: True, on_decision=decisions.append)
+    client = app.test_client()
+    client.get("/")
+    sid = bootstrap(client)
+    good = {"camera_quality": "good"}
+    cue = {**good, "affect": {"tone": "gentle", "pace": "unhurried"}}
+
+    def send_model(ws, seq, label, score, *, captured=None):
+        send(ws, sid, "vision.event", seq=seq, t_ms=seq * 100 if captured is None else captured,
+             event="model_result",
+             quality="good", confidence=score, model_version="ferplus-fixture",
+             labels=[{"label_id": label, "score": score}])
+
+    def check_turn(ws, expected):
+        count = len(captured)
+        input_id = f"affect-{count + 1}"
+        send(ws, sid, "input.text", input_id=input_id, text="我想说说今天上课的事情。")
+        assert receive(ws, sid, "transcript")["input_id"] == input_id
+        assert receive(ws, sid, "turn.state")["input_id"] == input_id
+        result = receive(ws, sid, "reply.text")
+        assert result["text"] == spoken
+        shown(ws, sid, result)
+        assert receive(ws, sid, "turn.state")["state"] == "ready"
+        assert captured[count:] == [expected]
+        assert decisions[-1] == "approved"
+
+    with connect(client, origin) as first:
+        ready(first, sid)
+        assert receive(first, sid, "turn.state")["reason"] == "greeting"
+        for _ in range(2):
+            shown(first, sid, receive(first, sid, "reply.text"))
+        receive(first, sid, "turn.state")
+
+        send_model(first, 0, "sadness", 0.4)
+        check_turn(first, cue)
+        now += 1.501
+        check_turn(first, {})
+        send_model(first, 1, "sadness", 0.47)
+        check_turn(first, cue)
+        send_model(first, 2, "unknown", 0.9)
+        send(first, sid, "vision.event", seq=3, t_ms=300, event="head_turn",
+             quality="good", confidence=0.8)
+        check_turn(first, {**good, "face_events": {"head_turn": 1}})
+
+        send_model(first, 4, "fear", 0.7)
+        send(first, sid, "vision.event", seq=5, t_ms=500, event="unavailable",
+             quality="unavailable", confidence=0)
+        check_turn(first, {"camera_quality": "unavailable"})
+        send_model(first, 6, "happiness", 0.65, captured=399)
+        check_turn(first, {"camera_quality": "unavailable"})
+        send_model(first, 7, "happiness", 0.65, captured=500)
+        check_turn(first, {"camera_quality": "unavailable"})
+        send_model(first, 8, "happiness", 0.65, captured=501)
+        check_turn(first, cue)
+        with connect(client, origin) as second:
+            ready(second, sid)
+            assert receive(second, sid, "turn.state")["reason"] == "reconnected"
+            send_model(second, 9, "happiness", 0.65, captured=450)
+            check_turn(second, {})
+            send_model(second, 10, "happiness", 0.65, captured=501)
+            check_turn(second, {})
+            send_model(second, 11, "happiness", 0.65, captured=600)
+            check_turn(second, cue)
+            send(second, sid, "vision.event", seq=12, t_ms=550, event="unavailable",
+                 quality="unavailable", confidence=0)
+            check_turn(second, cue)
+            send(second, sid, "vision.event", seq=13, t_ms=610, event="unavailable",
+                 quality="unavailable", confidence=0)
+            check_turn(second, {"camera_quality": "unavailable"})
+
+    assert client.get("/api/memories").json == {"items": []}

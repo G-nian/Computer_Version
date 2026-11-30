@@ -657,9 +657,9 @@ def test_P2_visual_observations_reach_generator_as_weak_clues(sandbox):
 
     service.configure(store=sandbox, generator=gen, reviewer=lambda *_: True)
     observations = [
+        {"event": "head_turn", "quality": "low", "confidence": 0.3, "at": 0},
         {"event": "mouth_motion", "quality": "good", "confidence": 0.8, "at": 0},
         {"event": "mouth_motion", "quality": "good", "confidence": 0.7, "at": 0},
-        {"event": "head_turn", "quality": "low", "confidence": 0.3, "at": 0},
         {"event": "model_result", "quality": "good", "confidence": 0.6, "at": 0,
          "labels": [{"label_id": "sadness", "score": 0.72},
                     {"label_id": "neutral", "score": 0.2}],
@@ -668,10 +668,11 @@ def test_P2_visual_observations_reach_generator_as_weak_clues(sandbox):
     reply = generated("今天工作有点累，想找人说说话。", ctx=context(observations=observations))
     assert reply["sentences"] == APPROVED["sentences"]
     summary = seen["observations"]
-    assert summary["face_events"] == {"mouth_motion": 2, "head_turn": 1}
-    assert summary["camera_quality"] == "good"
-    assert summary["expression_labels"][0] == {"label_id": "sadness", "score": 0.72}
-    assert summary["model_version"] == "ferplus-test"
+    assert summary == {
+        "face_events": {"mouth_motion": 2},
+        "camera_quality": "good",
+        "affect": {"tone": "gentle", "pace": "unhurried"},
+    }
 
 
 def test_P2b_camera_off_or_bad_frames_drop_expression_labels(sandbox):
@@ -688,8 +689,7 @@ def test_P2b_camera_off_or_bad_frames_drop_expression_labels(sandbox):
         {"event": "unavailable", "quality": "unavailable", "confidence": 0, "at": 0},
     ]
     generated("今天工作有点累，想找人说说话。", ctx=context(observations=closed))
-    assert "expression_labels" not in seen["observations"]
-    assert seen["observations"]["camera_quality"] == "unavailable"
+    assert seen["observations"] == {"camera_quality": "unavailable"}
 
     noisy = [
         {"event": "model_result", "quality": "low", "confidence": 0.3, "at": 0,
@@ -698,7 +698,7 @@ def test_P2b_camera_off_or_bad_frames_drop_expression_labels(sandbox):
          "labels": [{"label_id": "sadness", "score": 0.31}], "model_version": "ferplus-test"},
     ]
     generated("今天工作有点累，想找人说说话。", ctx=context(observations=noisy))
-    assert "expression_labels" not in seen["observations"]
+    assert seen["observations"] == {"camera_quality": "good"}
 
 
 def test_P3_review_rejection_gets_one_corrective_rewrite(sandbox):

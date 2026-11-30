@@ -8,21 +8,14 @@
 2. **推理结果转事件**：
    `emit` 调用 `python -m vision.training.predict`，把输出转成合规的 `vision.event`
    （`event=model_result`，带 `model_version` 与非空 `labels`）。
-   `status == "unknown"` 时**不发事件**（模块 §5：未知结果不触发分类反馈）。
+   每次分类都发送状态。`unknown` 可携带未确认的弱候选，缺候选时发送零分的未知标记以清除旧结果。
    `batch` 把一批图片转成可喂给 `tools/replay_contract.py` 的样例文件。
 
-用法（仓库根目录下执行）：
+在仓库根目录的 Windows PowerShell 执行下列命令。
 
-    .venv\\python.exe vision/tools/model_result_adapter.py check-manifest \\
-        --manifest vision/training/manifest.json
-
-    .venv\\python.exe vision/tools/model_result_adapter.py emit \\
-        --manifest vision/training/bundle/manifest.json --input vision/training/samples/demo.jpg \\
-        --session-id S1 --seq 3 --t-ms 1600
-
-    .venv\\python.exe vision/tools/model_result_adapter.py batch \\
-        --manifest vision/training/bundle/manifest.json --inputs clips/frames \\
-        --session-id S1 --out vision/tests/fixtures/model-results.json
+    ./.venv/Scripts/python.exe vision/tools/model_result_adapter.py check-manifest --manifest vision/training/manifest.json
+    ./.venv/Scripts/python.exe vision/tools/model_result_adapter.py emit --manifest vision/training/manifest.json --input vision/training/demo.png --session-id S1 --seq 3 --t-ms 1600
+    ./.venv/Scripts/python.exe vision/tools/model_result_adapter.py batch --manifest vision/training/bundle/manifest.json --inputs clips/frames --session-id S1 --out model-results.json
 """
 
 from __future__ import annotations
@@ -180,12 +173,24 @@ def run_predict(manifest: Path, image: Path, device: str = "cpu") -> dict:
 
 
 def to_event(result: dict, *, session_id: str, seq: int, t_ms: int, quality: str = "good") -> dict | None:
-    """把 predict.py 的输出转成 vision.event；unknown 时返回 None（不发事件）。"""
-    if result.get("status") != "ok":
+    """Forward raw scores and keep a candidate distinct from a confirmed classification."""
+    status = result.get("status")
+    labels = result.get("labels")
+    if status not in ("ok", "unknown") or (status == "ok" and not labels):
         return None
-    labels = result.get("labels") or []
-    if not labels:
-        return None
+    candidate = result.get("candidate")
+    if quality in ("low", "unavailable") or result["model_version"] == "fixture-only":
+        status = "unknown"
+        candidate = None
+    if status == "unknown":
+        labels = [{"label_id": "unknown", "score": 0.0}]
+        if isinstance(candidate, dict):
+            from vision.training.common import WEAK_CANDIDATE_MIN_SCORE
+
+            name, score = candidate.get("label_id"), candidate.get("score")
+            if (isinstance(name, str) and name.strip() and name != "unknown"
+                    and type(score) in (float, int) and WEAK_CANDIDATE_MIN_SCORE <= score <= 1):
+                labels = [candidate]
     frame = {
         "v": 1,
         "type": "vision.event",
@@ -194,9 +199,10 @@ def to_event(result: dict, *, session_id: str, seq: int, t_ms: int, quality: str
         "t_ms": t_ms,
         "event": "model_result",
         "quality": quality,
-        "confidence": round(max(float(item["score"]) for item in labels), 3),
+        "confidence": max(item["score"] for item in labels),
+        "classification_status": status,
         "model_version": result["model_version"],
-        "labels": [{"label_id": item["label_id"], "score": round(float(item["score"]), 3)} for item in labels],
+        "labels": [{"label_id": item["label_id"], "score": item["score"]} for item in labels],
     }
     # 用团队校验器提前把关，避免把不合规的帧发给服务端
     catalog = read_json(ROOT / "contracts" / "events.v1.json")
@@ -218,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
     emit.add_argument("--session-id", default="S-model")
     emit.add_argument("--seq", type=int, default=0)
     emit.add_argument("--t-ms", type=int, default=0)
-    emit.add_argument("--quality", default="good", choices=["good", "low"])
+    emit.add_argument("--quality", default="good", choices=["good", "low", "unavailable"])
 
     batch = sub.add_parser("batch", help="批量推理，产出可直接喂 replay_contract 的样例文件")
     batch.add_argument("--manifest", type=Path, required=True)
@@ -250,8 +256,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         frame = to_event(result, session_id=args.session_id, seq=args.seq, t_ms=args.t_ms, quality=args.quality)
         if frame is None:
-            print(f"status={result.get('status')}（未知类别不发 model_result，符合模块 §5）", file=sys.stderr)
-            return 0
+            print("预测结果缺少有效的分类状态或已确认标签。", file=sys.stderr)
+            return 1
         print(json.dumps(frame, ensure_ascii=False))
         return 0
 
@@ -279,10 +285,10 @@ def main(argv: list[str] | None = None) -> int:
                 frames.append({"from": "client", "expect": "handle", "message": frame})
                 seq += 1
             t_ms += args.step_ms
-        case = [{"id": "model-results", "title": f"扩类推理（{len(frames)} 条 ok / {len(images)} 张图）", "frames": frames}]
+        case = [{"id": "model-results", "title": f"扩类推理（{len(frames)} 条结果 / {len(images)} 张图）", "frames": frames}]
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(case, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        print(f"写入 {args.out}：{len(frames)} 条 model_result（未知类别已按规则跳过）")
+        print(f"写入 {args.out}：{len(frames)} 条 model_result（含弃权状态）")
         return 0
 
     return 2

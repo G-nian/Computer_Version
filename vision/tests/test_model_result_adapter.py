@@ -53,10 +53,70 @@ def test_missing_manifest_is_reported_not_raised():
     assert "manifest 不存在" in " ".join(problems)
 
 
-def test_unknown_result_emits_nothing():
-    # 模块 §5：未知结果不触发分类反馈
-    assert to_event({"status": "unknown", "model_version": "fixture-only", "labels": []},
-                    session_id="S1", seq=0, t_ms=100) is None
+def test_legacy_fixture_emits_explicit_abstention():
+    result = json.loads((ROOT / "vision/training/expected.json").read_text(encoding="utf-8"))
+    frame = to_event(result, session_id="S1", seq=0, t_ms=100)
+    assert frame["event"] == "model_result"
+    assert frame["classification_status"] == "unknown"
+    assert frame["labels"] == [{"label_id": "unknown", "score": 0.0}]
+    assert frame["confidence"] == 0.0
+
+
+def test_fixture_batch_replays_explicit_abstentions(tmp_path):
+    from tools.replay_contract import replay
+    from vision.tools.model_result_adapter import main
+
+    fixture = ROOT / "vision" / "training"
+    image = (fixture / "demo.png").read_bytes()
+    for name in ("a.png", "b.png"):
+        (tmp_path / name).write_bytes(image)
+    output = tmp_path / "results.json"
+    code = main(["batch", "--manifest", str(fixture / "manifest.json"), "--inputs", str(tmp_path),
+                 "--session-id", "fixture-demo", "--step-ms", "150", "--out", str(output)])
+    assert code == 0
+    case, = json.loads(output.read_text(encoding="utf-8"))
+    messages = [frame["message"] for frame in case["frames"]]
+    assert [(frame["seq"], frame["t_ms"], frame["classification_status"]) for frame in messages] == [
+        (0, 0, "unknown"), (1, 150, "unknown"),
+    ]
+    catalog = json.loads((ROOT / "contracts/events.v1.json").read_text(encoding="utf-8"))
+    replay(case, catalog, None)
+
+
+@pytest.mark.parametrize(("score", "status", "label_id"), [
+    (0.3999, "unknown", "unknown"), (0.4, "unknown", "sadness"),
+    (0.4999, "unknown", "sadness"), (0.5, "ok", "sadness"),
+])
+def test_training_result_to_wire_retains_threshold_and_precision(score, status, label_id):
+    from vision.training.common import result
+
+    manifest = dict(model_version="test", label_version="v1", threshold=0.5,
+                    label_order=["sadness", "neutral", "fear"])
+    prediction = result([score, (1 - score) / 2, (1 - score) / 2], manifest)
+    frame = to_event(prediction, session_id="S1", seq=2, t_ms=300)
+    expected_score = score if label_id != "unknown" else 0.0
+    assert frame["classification_status"] == status
+    assert frame["labels"] == [{"label_id": label_id, "score": expected_score}]
+    assert frame["confidence"] == expected_score
+
+
+@pytest.mark.parametrize(("quality", "version"), [
+    ("low", "test"), ("unavailable", "test"), ("good", "fixture-only"),
+])
+def test_unusable_frame_carries_no_candidate(quality, version):
+    result = {"status": "unknown", "model_version": version, "labels": [],
+              "candidate": {"label_id": "fear", "score": 0.47}}
+    frame = to_event(result, session_id="S1", seq=0, t_ms=50, quality=quality)
+    assert frame["classification_status"] == "unknown"
+    assert frame["quality"] == quality
+    assert frame["labels"] == [{"label_id": "unknown", "score": 0.0}]
+
+
+def test_below_threshold_external_candidate_clears_previous_hint():
+    result = {"status": "unknown", "model_version": "test", "labels": [],
+              "candidate": {"label_id": "sadness", "score": 0.3999}}
+    frame = to_event(result, session_id="S1", seq=0, t_ms=60)
+    assert frame["labels"] == [{"label_id": "unknown", "score": 0.0}]
 
 
 def test_ok_result_becomes_contract_valid_event():
@@ -72,8 +132,9 @@ def test_ok_result_becomes_contract_valid_event():
     assert frame["type"] == "vision.event"
     assert frame["event"] == "model_result"
     assert frame["model_version"] == "face8-v2@sha256:abc12345"
-    assert frame["labels"] == [{"label_id": "smile", "score": 0.912}]
-    assert frame["confidence"] == 0.912
+    assert frame["classification_status"] == "ok"
+    assert frame["labels"] == [{"label_id": "smile", "score": 0.9123}]
+    assert frame["confidence"] == 0.9123
     assert frame["seq"] == 7
 
     # 再走一遍团队校验器，确认不是"自己说自己合规"

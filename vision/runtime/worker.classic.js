@@ -457,20 +457,28 @@ function createSignalTracker(options = {}) {
    * 扩类分类器给出结果时调用（郭子毅的 predict.py 或浏览器端分类器）。
    * labels 必须非空，model_version 必须来自权重包清单。
    */
-  function pushModelResult({ t_ms, labels, model_version, quality = "good" }) {
+  function pushModelResult({ t_ms, labels, model_version, quality = "good", classification_status }) {
     if (!Array.isArray(labels) || labels.length === 0) {
       throw new Error("model_result requires non-empty labels");
     }
     if (typeof model_version !== "string" || model_version.length === 0) {
       throw new Error("model_result requires model_version");
     }
+    if (labels.some((item) => !item || typeof item.label_id !== "string" || !item.label_id ||
+        !Number.isFinite(item.score) || item.score < 0 || item.score > 1)) {
+      throw new Error("model_result requires non-empty label ids and raw scores in 0..1");
+    }
+    if (classification_status !== undefined && !["ok", "unknown"].includes(classification_status)) {
+      throw new Error("model_result requires classification_status ok or unknown");
+    }
     return {
       t_ms,
       event: "model_result",
       quality,
-      confidence: round3(clamp01(labels.reduce((best, item) => Math.max(best, item.score ?? 0), 0))),
-      labels: labels.map((item) => ({ label_id: String(item.label_id), score: round3(clamp01(item.score)) })),
+      confidence: Math.max(...labels.map(({ score }) => score)),
+      labels: labels.map(({ label_id, score }) => ({ label_id, score })),
       model_version,
+      ...(classification_status === undefined ? {} : { classification_status }),
     };
   }
 

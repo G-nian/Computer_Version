@@ -37,7 +37,11 @@ python -m vision.training.predict --manifest vision/training/manifest.json --inp
 {"schema_version":1,"model_version":"fixture-only","label_version":"fixture-v1","status":"unknown","labels":[]}
 ```
 
-`demo.png` 是程序生成的渐变色块，只用来检查文件读取和接口。`fixture-only` 不含权重且始终返回 `unknown`。真实模型置信度低于清单阈值时也返回 `unknown`；该阈值不是经过验证的陌生类别检测器，不能保证拒绝所有非人脸或分布外输入。
+`demo.png` 是程序生成的渐变色块，只用来检查文件读取和接口。`fixture-only` 通过 Pillow 校验图片后返回 `unknown`，只需要基础依赖。
+
+真实模型按清单的 `threshold` 确认分类（默认 `0.5`）。若最高分唯一、达到 `0.4` 但低于清单阈值，预测保留 `status="unknown"` 和 `labels=[]`，另给出可选的 `candidate={"label_id":"…","score":原始分数}`。分数不足或并列最高时没有候选。该阈值尚未校准为分布外检测器。
+
+适配器将每次弃权也发为 `model_result`。其 `classification_status="unknown"`，有候选时在 `labels` 中发送弱候选及原始分数，无候选、画面质量差或仅有占位模型时发送 `[{"label_id":"unknown","score":0.0}]` 以撤销旧提示。正式分类标为 `classification_status="ok"`。显示分类与生成对话提示时应分别读取状态和分数。
 
 ## 有人物编号的数据：正式推荐路径
 

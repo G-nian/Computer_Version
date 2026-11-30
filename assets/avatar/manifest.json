@@ -3,6 +3,15 @@
     "width": 1086,
     "height": 1448
   },
+  "mouth_motion": {
+    "x": 449,
+    "y": 475,
+    "width": 191,
+    "height": 138,
+    "opening_top": 514,
+    "opening_bottom": 557,
+    "lower_lip_bottom": 584
+  },
   "anchors": {
     "head": {
       "x": 546,

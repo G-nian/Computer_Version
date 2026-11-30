@@ -5,6 +5,7 @@ import { bindDevices } from "./devices.mjs";
 import { createLivePanel } from "./live-panel.mjs";
 import { mount as mountSession } from "./live-session.mjs";
 import { createVisionPanel } from "./vision-panel.mjs";
+import { createMouthRenderer } from "./mouth-renderer.mjs";
 
 const manifestUrl = new URL("/assets/avatar/manifest.json", location.href);
 const sceneUrl = new URL("/assets/scene/manifest.json", location.href);
@@ -68,6 +69,8 @@ let liveSession;
 let connection;
 let devices;
 let lastDrawing;
+let lastFaceDrawing;
+let mouthRenderer;
 let visionPanel;
 let sessionClock;
 let blink = false;
@@ -169,11 +172,9 @@ function drawPlaceholder(pose) {
   ellipse(x, y, halfWidth * mouthShape[0], mouthShape[1] * unit, "#784a47");
 }
 
-// 嘴型图层按开合度纵向缩放，播报时连续变化；未播放时原样绘制。
-const drawMouth = (path, pose) => {
-  const layer = images.get(path);
+function drawMouthLayer(layer, pose) {
   if (!layer) return;
-  const level = Number.isFinite(pose.level) ? Math.max(0, Math.min(1, pose.level)) : null;
+  const level = liveMode && Number.isFinite(pose.mouthLevel) ? Math.max(0, Math.min(1, pose.mouthLevel)) : null;
   if (level === null || pose.mouth === "closed") {
     context.drawImage(layer, 0, 0);
     return;
@@ -187,26 +188,40 @@ const drawMouth = (path, pose) => {
   context.scale(1, scale);
   context.drawImage(layer, -x, -y);
   context.restore();
-};
+}
 
 function drawAvatar(pose) {
-  context.clearRect(0, 0, canvas.width, canvas.height);
   const expression = manifest.expressions[pose.expression];
-  const referenceImage = reference.checked && images.get(expression.reference);
-  if (referenceImage) {
-    context.drawImage(referenceImage, 0, 0);
-  } else {
-    const layers = { ...manifest.base_layers, ...expression.layers };
-    if (!images.has(layers.head)) drawPlaceholder(pose);
-    if (pose.eyelid !== "open") delete layers.pupils;
-    const eyelid = expression.eyelids?.[pose.eyelid] ?? manifest.eyelids[pose.eyelid];
-    const mouth = expression.mouths?.[pose.mouth] ?? manifest.mouths[pose.mouth];
-    for (const path of [...Object.values(layers), eyelid]) {
-      const layer = images.get(path);
-      if (layer) context.drawImage(layer, 0, 0);
+  const layers = { ...manifest.base_layers, ...expression.layers };
+  const animated = Boolean(liveMode && mouthRenderer && !anchors.checked && !reference.checked && images.has(layers.head));
+  const opening = pose.mouthLevel ?? 0;
+  const faceDrawing = [pose.expression, pose.eyelid, anchors.checked, reference.checked, images.size].join("/");
+  const drawing = [faceDrawing, pose.mouth, opening].join("/");
+  stage.dataset.mouth = pose.mouth;
+  stage.dataset.mouthOpening = String(opening);
+  if (drawing === lastDrawing) return;
+  lastDrawing = drawing;
+
+  const mouthImage = (shape) => images.get(expression.mouths?.[shape] ?? manifest.mouths[shape]);
+  if (!animated || faceDrawing !== lastFaceDrawing) {
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    const referenceImage = reference.checked && images.get(expression.reference);
+    if (referenceImage) {
+      context.drawImage(referenceImage, 0, 0);
+    } else {
+      if (!images.has(layers.head)) drawPlaceholder(pose);
+      if (pose.eyelid !== "open") delete layers.pupils;
+      const eyelid = expression.eyelids?.[pose.eyelid] ?? manifest.eyelids[pose.eyelid];
+      for (const path of [...Object.values(layers), eyelid]) {
+        const layer = images.get(path);
+        if (layer) context.drawImage(layer, 0, 0);
+      }
+      if (animated) mouthRenderer.rememberFace();
+      else drawMouthLayer(mouthImage(pose.mouth), pose);
     }
-    drawMouth(mouth, pose);
+    lastFaceDrawing = animated ? faceDrawing : undefined;
   }
+  if (animated) mouthRenderer.draw(opening, mouthImage("closed"), mouthImage("wide"), mouthImage(pose.mouth));
 
   if (!anchors.checked) return;
   const unit = canvas.width / 480;
@@ -222,7 +237,6 @@ function render() {
   const pose = liveMode || example
     ? {
         ...displayed, eyelid: liveMode && blink ? "half" : "open",
-        level: liveMode ? (displayed.mouthLevel ?? 0) : undefined,
         mouth: liveMode ? liveView.mouth : displayed.playback ? "slightly_open" : "closed",
       }
     : Object.fromEntries(Object.entries(controls).map(([key, control]) => [key, control.value]));
@@ -243,12 +257,7 @@ function render() {
   caption.textContent = displayed.caption || "等待字幕";
   notice.hidden = !displayed.notice;
   notice.textContent = displayed.notice;
-  const drawing = [pose.expression, pose.eyelid, pose.mouth,
-    Math.round((pose.level ?? 0) * 100), anchors.checked, reference.checked, images.size].join("/");
-  if (drawing !== lastDrawing) {
-    drawAvatar(pose);
-    lastDrawing = drawing;
-  }
+  drawAvatar(pose);
   if (liveMode && pose.state === "interrupted" && pose.mouth === "closed"
     && previousMouth && previousMouth !== "closed") {
     requestAnimationFrame((frameStartMs) => {
@@ -305,8 +314,12 @@ export function mount(bootstrap, send, adapters = {}) {
   liveView = { ...createReplay(), scene: bootstrap.scene_id, mouth: "closed" };
   liveSession = mountSession(bootstrap, send, {
     createPlayer: adapters.createPlayer,
-    onView(next) {
+    onView(next, change) {
       liveView = next;
+      if (change === "mouth") {
+        drawAvatar({ ...next, eyelid: blink ? "half" : "open" });
+        return;
+      }
       if (!connection) livePanel.connection(next.connected ? "online" : "offline");
       livePanel.view(next, liveSession.getActiveTurn());
       if (next.connected) devices.ready();
@@ -449,6 +462,7 @@ async function initialize() {
   }
   canvas.width = manifest.canvas.width;
   canvas.height = manifest.canvas.height;
+  mouthRenderer = createMouthRenderer(context, manifest.mouth_motion);
   for (const [name, { x, y }] of Object.entries(manifest.anchors)) {
     const row = document.createElement("div");
     const term = document.createElement("dt");

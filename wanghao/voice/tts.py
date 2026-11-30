@@ -50,12 +50,16 @@ def load_creds(csv_path: str | Path | None = None) -> tuple[str, str]:
 
     if csv_path:
         fields = {}
-        for line in Path(csv_path).read_text(encoding="utf-8").splitlines():
+        # utf-8-sig 兼容 Excel 另存为 CSV 时写在文件头的 BOM；否则首列会变成
+        # "﻿apiKey"，凭据明明存在却被判成“没有凭据”。
+        for line in Path(csv_path).read_text(encoding="utf-8-sig").splitlines():
             if "," in line:
                 k, v = line.split(",", 1)
-                fields[k.strip()] = v.strip().strip('"')
-        if fields.get("apiKey") and fields.get("apiHost"):
-            return fields["apiKey"], fields["apiHost"]
+                fields[k.strip().lstrip("﻿")] = v.strip().strip('"')
+        key = fields.get("apiKey", "").strip()
+        host = fields.get("apiHost", "").strip()
+        if key and host:
+            return key, host
     key = os.environ.get("DASHSCOPE_API_KEY", "").strip()
     host = os.environ.get("DASHSCOPE_API_HOST", "").strip()
     if key and host:

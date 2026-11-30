@@ -10,6 +10,8 @@ from queue import Empty, Queue, SimpleQueue
 import re
 from threading import BoundedSemaphore, Event, Lock
 from time import monotonic
+
+from conversation.deadline import DELIVERY_MARGIN_SECONDS, TURN_SECONDS
 from uuid import uuid4
 
 from simple_websocket import ConnectionClosed
@@ -242,10 +244,9 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
         if logical.active is not None:
             cancel(logical.active.id, "barge_in" if reason == "voice_input" else "new_input")
         turn.ctx = logical.context(turn.id, input_id)
-        # 回复等待上限 12 秒；留 1 秒给审核后交付，重试预算按 11 秒算。
-        turn.ctx["turn_budget_s"] = 11.0
         turn.text = text
-        turn.deadline = monotonic() + 12
+        turn.deadline = monotonic() + TURN_SECONDS
+        turn.ctx["provider_deadline"] = turn.deadline - DELIVERY_MARGIN_SECONDS
         turn.future = registry.submit(service.respond, turn.ctx, text, turn.cancelled.is_set)
         if turn.future is None:
             error("MODEL_TIMEOUT", "服务繁忙，请重试。", retryable=True)
@@ -262,11 +263,12 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
         turn = logical.active
         if turn is None or turn.future is None:
             return
+        if monotonic() >= turn.deadline:
+            logical.stop_turn()
+            state(turn.id, "ready", "reply_failed")
+            error("MODEL_TIMEOUT", "回复等待超时，请重新发送。", retryable=True, turn_id=turn.id)
+            return
         if not turn.future.done():
-            if monotonic() >= turn.deadline:
-                logical.stop_turn()
-                state(turn.id, "ready", "reply_failed")
-                error("MODEL_TIMEOUT", "回复等待超时，请重新发送。", retryable=True, turn_id=turn.id)
             return
         try:
             reply = turn.future.result()

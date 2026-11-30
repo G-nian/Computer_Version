@@ -26,7 +26,7 @@ import logging
 from pathlib import Path
 import re
 import threading
-from time import monotonic
+from .deadline import provider_deadline, remaining
 import unicodedata
 from typing import Callable, TypedDict
 
@@ -752,7 +752,7 @@ def _gate(reply, policy):
     return reply
 
 
-def _candidate_result(runtime, context, fallback, cancelled, budget=None):
+def _candidate_result(runtime, context, fallback, cancelled, deadline=None):
     if runtime.generate is None:
         return fallback, "fixture"
     if runtime.review is None:
@@ -769,15 +769,12 @@ def _candidate_result(runtime, context, fallback, cancelled, budget=None):
                    "“可以看出你”给对方的性格、动机或关系下结论，也不要把推测写成事实。"
                    "请重写这一轮。")
     reason, hint = "invalid_structure", None
-    started = monotonic()
+    deadline_token = provider_deadline.set(deadline)
     try:
-        for attempt in range(2):
+        for _ in range(2):
             _checkpoint(cancelled)
-            if attempt and isinstance(budget, (int, float)) and not isinstance(budget, bool):
-                # 第二次生成会再花一次 generate(+review)；已经用掉太多时间就退回
-                # 预审短句，别让整轮撞上 transport 的回复等待上限而什么都发不出。
-                if (monotonic() - started) * 1.7 + 1.0 > budget:
-                    return fallback, reason
+            if remaining(deadline) <= 0:
+                return fallback, "model_budget"
             request = {**context, "correction": hint} if hint else context
             candidate = runtime.generate(request)
             _checkpoint(cancelled)
@@ -789,7 +786,13 @@ def _candidate_result(runtime, context, fallback, cancelled, budget=None):
                 continue
             # A generated draft is never written here. Flask handles optional
             # propose after approval/cancel checks; persistence requires confirm.
-            if runtime.review(context, candidate) is not True:
+            if remaining(deadline) <= 0:
+                return fallback, "model_budget"
+            approved = runtime.review(context, candidate)
+            _checkpoint(cancelled)
+            if remaining(deadline) <= 0:
+                return fallback, "model_budget"
+            if approved is not True:
                 reason, hint = "review_rejected", review_hint
                 continue
             _checkpoint(cancelled)
@@ -800,6 +803,8 @@ def _candidate_result(runtime, context, fallback, cancelled, budget=None):
     except Exception:
         _checkpoint(cancelled)
         return fallback, "provider_failure"
+    finally:
+        provider_deadline.reset(deadline_token)
 
 
 def respond(ctx, text: str, cancelled) -> ApprovedReply:
@@ -829,7 +834,7 @@ def respond(ctx, text: str, cancelled) -> ApprovedReply:
                    "observations": _observation_context(ctx),
                    "background": {"speech_rate": _resolved_rate(ctx, text, memories)}}
         outcome, reason = _candidate_result(runtime, context, fallback, cancelled,
-                                            ctx.get("turn_budget_s"))
+                                            ctx.get("provider_deadline"))
     # Approved safety text is validated at startup; everything else passes the
     # same structural gate as model output, including the correction echo.
     if route not in SAFETY_ROUTES:

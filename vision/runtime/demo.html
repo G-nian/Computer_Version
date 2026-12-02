@@ -128,6 +128,14 @@
         </div>
 
         <div class="panel">
+          <h2>权重包体检（可选）</h2>
+          <div class="row" style="margin-top:0">
+            <input type="file" id="bundle" multiple accept=".json,.pt,.onnx,.bin,.pth" />
+          </div>
+          <div class="kv" id="bundleOut">（未选择）选中 manifest.json + labels.json（+ 权重文件）即可校验</div>
+        </div>
+
+        <div class="panel">
           <h2>事件（最新在上）</h2>
           <div class="logwrap">
             <table>
@@ -144,6 +152,7 @@
     <script type="module">
       import { startVision } from "./index.js";
       import { createSeqCounter, toVisionFrame } from "./emit.js";
+      import { describeBundle } from "./emotion-model.js";
 
       const video = document.getElementById("cam");
       const preview = document.getElementById("preview");
@@ -161,6 +170,8 @@
       const stopBtn = document.getElementById("stop");
       const clearBtn = document.getElementById("clear");
       const clearHint = document.getElementById("clearHint");
+      const bundleInput = document.getElementById("bundle");
+      const bundleOut = document.getElementById("bundleOut");
       const modeEl = document.getElementById("mode");
       const delegateEl = document.getElementById("delegate");
       const deviceEl = document.getElementById("device");
@@ -325,6 +336,74 @@
       }
       clearBtn.addEventListener("click", clearSession);
       syncClearButton();
+
+      async function sha256Hex(file) {
+        const buffer = await file.arrayBuffer();
+        const digest = await crypto.subtle.digest("SHA-256", buffer);
+        return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+      }
+
+      /**
+       * 权重包体检：manifest.json + labels.json（+ 权重文件）→ 结构校验 + SHA-256 比对。
+       * 只做体检，不创建推理会话；真实推理还要求页面注入 ort/session。
+       */
+      bundleInput.addEventListener("change", async () => {
+        const files = Array.from(bundleInput.files || []);
+        if (!files.length) return;
+        bundleOut.textContent = "读取中…";
+        let manifest = null;
+        let labels = null;
+        let weights = null;
+        const notes = [];
+
+        for (const file of files) {
+          if (/\.json$/i.test(file.name)) {
+            let doc;
+            try {
+              doc = JSON.parse(await file.text());
+            } catch {
+              bundleOut.textContent = `${file.name} 不是合法 JSON`;
+              return;
+            }
+            if (doc && typeof doc === "object" && "schema_version" in doc && "kind" in doc) manifest = doc;
+            else if (doc && Array.isArray(doc.labels)) labels = doc;
+            else notes.push(`${file.name} 既不是 manifest 也不是标签表`);
+          } else {
+            weights = file;
+          }
+        }
+
+        if (!manifest) {
+          bundleOut.textContent = "没找到 manifest.json（应包含 schema_version 与 kind）";
+          return;
+        }
+
+        let sha = null;
+        if (weights && manifest?.weights?.sha256) {
+          try {
+            sha = await sha256Hex(weights);
+          } catch (error) {
+            notes.push("算 SHA-256 失败：" + error.message);
+          }
+        }
+
+        const result = describeBundle({ manifest, labels, weightsSha256: sha });
+        const info = result.info || {};
+        const verdict = result.ok
+          ? (result.readyForInference ? "✅ 结构通过：可以注入真实模型" : "🟡 结构通过，但这是 fixture 替身，不能用于推理")
+          : "❌ 不可用";
+        const lines = [
+          verdict,
+          `kind=${info.kind ?? "?"} · model_version=${info.model_version ?? "?"} · label_version=${info.label_version ?? "?"} · labels=${info.labels ?? "?"}`,
+          `SHA-256：${info.weightsSha256Match === null ? "未提供权重文件或 manifest 未写哈希" : info.weightsSha256Match ? "一致" : "不一致"}`,
+        ];
+        if (result.problems.length) lines.push("问题：", ...result.problems.map((item) => "· " + item));
+        if (notes.length) lines.push("备注：", ...notes.map((item) => "· " + item));
+        if (result.readyForInference) {
+          lines.push("下一步：真实推理需 useWorker:false，并由页面注入 ort/session（本页不自动下载运行时）");
+        }
+        bundleOut.textContent = lines.join("\n");
+      });
 
       startBtn.addEventListener("click", async () => {
         startBtn.disabled = true;

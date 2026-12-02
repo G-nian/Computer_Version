@@ -14,6 +14,7 @@ import {
   createClassifier,
   createOnnxClassifier,
   createRuleClassifier,
+  describeBundle,
   validateBundle,
 } from "../runtime/emotion-model.js";
 import { scoreEmotions } from "../runtime/emotion.js";
@@ -162,6 +163,31 @@ test("可注入分类器：预测为空或质量不足时不发事件", () => {
   const tracker = createEmotionTracker({ classifier: fake, intervalMs: 0 });
   assert.equal(tracker.update([], 1000, "good"), null);
   assert.equal(tracker.update([], 1200, "low"), null);
+});
+
+test("describeBundle：哈希一致才算可用，不一致要拦下", () => {
+  const hash = "a".repeat(64);
+  const good = describeBundle({ manifest: bundle(), labels: LABELS, weightsSha256: hash });
+  assert.equal(good.ok, true, good.problems.join("；"));
+  assert.equal(good.readyForInference, true);
+  assert.equal(good.info.weightsSha256Match, true);
+
+  const wrong = describeBundle({ manifest: bundle(), labels: LABELS, weightsSha256: "b".repeat(64) });
+  assert.equal(wrong.ok, false);
+  assert.equal(wrong.info.weightsSha256Match, false);
+  assert.ok(wrong.problems.some((p) => p.includes("SHA-256")));
+
+  const noHash = describeBundle({ manifest: bundle(), labels: LABELS });
+  assert.equal(noHash.info.weightsSha256Match, null);
+  assert.equal(noHash.ok, true);
+});
+
+test("describeBundle：fixture 包结构通过但不可用于推理", () => {
+  const fixture = { schema_version: 1, kind: "fixture", model_version: "fixture-only", label_version: "fixture-v1" };
+  const result = describeBundle({ manifest: fixture });
+  assert.equal(result.ok, true, result.problems.join("；"));
+  assert.equal(result.fixtureOnly, true);
+  assert.equal(result.readyForInference, false);
 });
 
 test("createOnnxClassifier：fixture 包与缺失运行时要明确拒绝，不能冒充模型", () => {

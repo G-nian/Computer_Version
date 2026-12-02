@@ -116,6 +116,38 @@ export function createRuleClassifier(scoreEmotions) {
 }
 
 /**
+ * 面向页面的一步式体检：结构校验 + 权重 SHA-256 比对。
+ *
+ * 页面拿到用户选的文件后，用这个函数就能给出"这份权重包能不能用"的结论，
+ * 不需要先创建 ort session。哈希由页面用 Web Crypto 算好后传进来，
+ * 这里只做比较，保证与 `check-manifest` 的判定口径一致。
+ *
+ * @param {{manifest:object, labels?:object, weightsSha256?:string|null}} input
+ */
+export function describeBundle({ manifest, labels = null, weightsSha256 = null } = {}) {
+  const report = validateBundle({ manifest, labels });
+  const problems = [...report.problems];
+
+  let hashMatch = null;
+  const expected = manifest?.weights?.sha256;
+  if (typeof weightsSha256 === "string" && typeof expected === "string") {
+    hashMatch = weightsSha256.toLowerCase() === expected.toLowerCase();
+    if (!hashMatch) problems.push("权重文件 SHA-256 与 manifest 不一致（权重被替换过或下错版本）");
+  }
+
+  const kind = manifest?.kind ?? null;
+  return {
+    ok: problems.length === 0,
+    problems,
+    info: { ...report.info, weightsSha256Match: hashMatch },
+    /** 结构通过且是真实权重包时，才谈得上"注入 ort/session 后能推理" */
+    readyForInference: problems.length === 0 && kind === "resnet18",
+    /** fixture 包永远不能用于推理，只能当接口替身 */
+    fixtureOnly: kind === "fixture",
+  };
+}
+
+/**
  * 真实模型分类器（ONNX Runtime Web）。
  *
  * 现阶段没有可用权重（`vision/training/manifest.json` 是 fixture），所以：

@@ -1,0 +1,166 @@
+/**
+ * 表情分类器的"可注入"接口与权重包校验（主线程用）。
+ *
+ * 设计约束（先看清楚再改）：
+ *   1. 真实模型需要 ONNX 运行时，而它是 ESM；`worker.classic.js` 是 classic 脚本
+ *      （为了 MediaPipe 的 importScripts），所以**真实模型只能跑主线程**，
+ *      worker 内继续用规则版。切换方式：`useWorker: false` + 注入 classifier。
+ *   2. 契约 `vision.event` 的 `model_result` 只有 `model_version` 与 `labels`，
+ *      **没有 label_version**。所以 label_version 只用于本地校验与调试展示，
+ *      不写进事件；要写进事件必须先改 contracts（找陈尧武）。
+ *   3. 训练侧规格看 `vision/training/common.py`：kind=resnet18、PREPROCESS 固定、
+ *      threshold ∈ [0,1]、label_order 与标签表一致、权重 SHA-256。
+ */
+
+import { PREPROCESS, preprocessMatches, cropFaceTo224, toNCHWTensor } from "./preprocess.js";
+
+export const RULE_MODEL_VERSION = "blendshape-au-v1";
+
+/**
+ * 校验一个权重包（manifest + 标签表）是否可用于浏览器推理。
+ * 规则与 `vision/tools/model_result_adapter.py check-manifest` 保持一致，
+ * 便于两边对同一份包得出同样结论。
+ *
+ * @param {{manifest:object, labels?:object}} bundle labels 为标签表内容（不是文件名）
+ */
+export function validateBundle({ manifest, labels = null } = {}) {
+  const problems = [];
+  const info = {};
+  if (!manifest || typeof manifest !== "object") {
+    return { ok: false, problems: ["manifest 缺失或不是对象"], info };
+  }
+
+  info.kind = manifest.kind;
+  info.model_version = manifest.model_version;
+  info.label_version = manifest.label_version;
+
+  if (manifest.schema_version !== 1) problems.push(`schema_version 应为 1，实际 ${manifest.schema_version ?? "(缺失)"}`);
+  if (!["fixture", "resnet18"].includes(manifest.kind)) {
+    problems.push(`kind 只能是 fixture 或 resnet18，实际 ${manifest.kind ?? "(缺失)"}`);
+  }
+  if (typeof manifest.model_version !== "string" || !manifest.model_version.trim()) {
+    problems.push("model_version 必须是非空字符串（会写进 model_result）");
+  }
+  if (manifest.kind === "fixture" && manifest.model_version !== "fixture-only") {
+    problems.push("fixture 包的 model_version 必须是 'fixture-only'");
+  }
+  if (typeof manifest.label_version !== "string" || !manifest.label_version.trim()) {
+    problems.push("label_version 必须是非空字符串");
+  }
+
+  if (manifest.kind === "resnet18") {
+    const match = preprocessMatches(manifest.preprocessing);
+    problems.push(...match.problems);
+
+    if (typeof manifest.threshold !== "number" || !(manifest.threshold >= 0 && manifest.threshold <= 1)) {
+      problems.push(`threshold 必须在 0–1，实际 ${manifest.threshold ?? "(缺失)"}`);
+    }
+    if (!Array.isArray(manifest.label_order) || manifest.label_order.length === 0) {
+      problems.push("label_order 必须是非空数组");
+    }
+    if (!manifest.weights || typeof manifest.weights.file !== "string" || typeof manifest.weights.sha256 !== "string") {
+      problems.push("weights 需要 file 与 sha256");
+    } else if (!/^[0-9a-f]{64}$/i.test(manifest.weights.sha256)) {
+      problems.push("weights.sha256 应为 64 位十六进制");
+    }
+
+    if (labels) {
+      const ids = Array.isArray(labels.labels) ? labels.labels.map((row) => row?.label_id) : [];
+      if (!ids.length) {
+        problems.push("标签表的 labels 为空");
+      } else {
+        if (labels.label_version !== manifest.label_version) {
+          problems.push(`标签表 label_version=${labels.label_version} 与 manifest=${manifest.label_version} 不一致`);
+        }
+        if (JSON.stringify(ids) !== JSON.stringify(manifest.label_order)) {
+          problems.push("label_order 与标签表顺序不一致（类别编号会错位）");
+        }
+        info.labels = ids.length;
+      }
+    } else {
+      problems.push("缺少标签表内容，无法核对 label_order");
+    }
+  }
+
+  return { ok: problems.length === 0, problems, info };
+}
+
+/**
+ * 把任意 `predict` 函数包成统一分类器接口。
+ * @param {object} options
+ * @param {(input:object)=>Array<{label_id:string, score:number}>|null} options.predict
+ */
+export function createClassifier({ predict, modelVersion, labelVersion = null, labelIds = null } = {}) {
+  if (typeof predict !== "function") throw new Error("createClassifier: 需要 predict 函数");
+  if (typeof modelVersion !== "string" || !modelVersion) throw new Error("createClassifier: 需要非空 modelVersion");
+  return {
+    modelVersion,
+    labelVersion,
+    labelIds,
+    predict,
+  };
+}
+
+/**
+ * 规则版分类器（MediaPipe blendshape → 八类）。保持现有行为，作为默认实现。
+ * @param {(blendshapes:any)=>Array<{label_id:string, score:number}>} scoreEmotions
+ */
+export function createRuleClassifier(scoreEmotions) {
+  if (typeof scoreEmotions !== "function") throw new Error("createRuleClassifier: 需要 scoreEmotions");
+  return createClassifier({
+    modelVersion: RULE_MODEL_VERSION,
+    labelVersion: "blendshape-au",
+    labelIds: null,
+    predict: ({ blendshapes }) => scoreEmotions(blendshapes),
+  });
+}
+
+/**
+ * 真实模型分类器（ONNX Runtime Web）。
+ *
+ * 现阶段没有可用权重（`vision/training/manifest.json` 是 fixture），所以：
+ *   - 校验不通过时**直接抛错**，绝不静默退回规则版冒充模型；
+ *   - 需要调用方传入已创建好的 `session` 与 `ort`，本模块不负责下载运行时，
+ *     以免在演示机上引入一个会阻塞开场的网络依赖。
+ *
+ * @param {object} options
+ * @param {object} options.manifest 已通过 validateBundle 的 manifest
+ * @param {object} options.labels   标签表
+ * @param {object} options.ort      onnxruntime-web 导出对象（含 Tensor）
+ * @param {object} options.session  ort.InferenceSession
+ * @param {(source:any, box:any)=>any} [options.crop] 自定义裁剪（默认 cropFaceTo224）
+ */
+export function createOnnxClassifier({ manifest, labels = null, ort, session, crop = cropFaceTo224 } = {}) {
+  const report = validateBundle({ manifest, labels });
+  if (!report.ok) {
+    throw new Error("权重包未通过校验：" + report.problems.join("；"));
+  }
+  if (manifest.kind !== "resnet18") {
+    throw new Error("fixture 包不能当真实模型用（model_version=fixture-only）");
+  }
+  if (!ort || typeof ort.Tensor !== "function" || !session) {
+    throw new Error("createOnnxClassifier: 需要已创建的 ort 与 session（运行时由页面注入）");
+  }
+  const labelOrder = manifest.label_order;
+
+  return createClassifier({
+    modelVersion: manifest.model_version,
+    labelVersion: manifest.label_version,
+    labelIds: labelOrder,
+    predict: ({ source, box }) => {
+      const imageData = crop(source, box, { size: PREPROCESS.resize[0] });
+      if (!imageData) return null;
+      const tensor = toNCHWTensor(imageData, { mean: PREPROCESS.mean, std: PREPROCESS.std, scale: PREPROCESS.scale });
+      if (!tensor) return null;
+      const input = new ort.Tensor("float32", tensor, [1, 3, PREPROCESS.resize[0], PREPROCESS.resize[1]]);
+      const output = session.run({ input }); // 同步 API 由调用方按运行时版本适配
+      const scores = Array.from(output?.probabilities?.data ?? output);
+      if (scores.length !== labelOrder.length) {
+        throw new Error(`输出维度 ${scores.length} 与 label_order ${labelOrder.length} 不一致`);
+      }
+      return labelOrder
+        .map((label_id, index) => ({ label_id, score: scores[index] }))
+        .sort((a, b) => b.score - a.score);
+    },
+  });
+}

@@ -201,6 +201,38 @@ cd ..
 - 接郭子毅的 `vision/training/predict.py`：契约已定，等权重与标签表。
 - 24 段标注片段本身：属于实验素材，不在代码里。
 
+
+## 表情分类器（可注入）
+
+现在默认是**规则版**：MediaPipe 的 52 个 blendshape → FER+ 八类，model_version=blendshape-au-v1。
+它只是把 model_result 链路跑通的占位实现，从不冒称训练模型。
+
+换成真实模型（郭子毅交付权重后）：
+
+`js
+// 1) 校验权重包（与 python 的 check-manifest 同规则）
+const report = validateBundle({ manifest, labels });   // emotion-model.js
+if (!report.ok) throw new Error(report.problems.join(；));
+
+// 2) 用调用方注入的 ort / session 造分类器
+const classifier = createOnnxClassifier({ manifest, labels, ort, session });
+
+// 3) 注入。注意真实模型依赖 ESM 运行时，只能跑主线程
+await startVision(video, onObservation, { useWorker: false, emotionClassifier: classifier });
+`
+
+三条硬约束：
+
+| 约束 | 原因 |
+| --- | --- |
+| 真实模型只能 useWorker: false | worker 是 classic 脚本（MediaPipe 需要 importScripts），不能动态 import ONNX 运行时 |
+| 预处理必须与 ision/training/common.py 一致 | 224×224 / bilinear / RGB / ÷255 / ImageNet mean-std；ision/tests/test_preprocess_parity.py 会跨语言比对，任一边改了都会 fail |
+| label_version 不进事件 | 契约的 model_result 只有 model_version 与 labels；label_version 只用于本地校验与调试展示。要写进事件必须先改 contracts（找陈尧武） |
+
+preprocess.js 提供 cropFaceTo224()（按脸框扩成正方形再缩放）与 	oNCHWTensor()（NCHW + 归一化），
+两者都是纯函数，可单独测试；没有 canvas 的环境会返回 
+ull 而不是抛错。
+
 ## 已知取舍
 
 - 头部姿态用几何代理（鼻尖相对两眼中点），不用变换矩阵求逆——日志里能解释“为什么判定转头”。

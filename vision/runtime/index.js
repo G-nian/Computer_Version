@@ -16,6 +16,7 @@
  */
 
 import { createPipeline } from "./pipeline.js";
+import { faceBox } from "./signals.js";
 import { createEmotionTracker } from "./emotion.js";
 
 export const DEFAULT_OPTIONS = {
@@ -69,6 +70,9 @@ export const DEFAULT_OPTIONS = {
   emotionIntervalMs: 250,
   /** 非中性标签低于该概率就不发，避免噪声被当成情绪 */
   emotionMinScore: 0.4,
+  /** 可注入的表情分类器（见 emotion-model.js）。null = 规则版。
+   *  真实模型依赖 ESM 运行时，只能跑主线程（useWorker:false）。 */
+  emotionClassifier: null,
 };
 
 export async function startVision(videoElement, onObservation, options = {}) {
@@ -139,6 +143,7 @@ async function startOnMainThread(videoElement, onObservation, config, clock) {
     ? createEmotionTracker({
       intervalMs: config.emotionIntervalMs,
       minScore: config.emotionMinScore,
+      classifier: config.emotionClassifier,
     })
     : null;
   const probe = document.createElement("canvas");
@@ -189,7 +194,9 @@ async function startOnMainThread(videoElement, onObservation, config, clock) {
       if (emotion && frame.blendshapes) {
         // 质量门槛用同一帧的判据：低光/人脸太小/偏头时不发表情标签。
         const snapshot = pipeline.debug();
-        const model = emotion.update(frame.blendshapes, frame.t_ms, snapshot.quality);
+        // 真实模型需要原图与脸框；规则版会忽略这两个字段
+        const extras = face ? { source: videoElement, box: faceBox(face) } : {};
+        const model = emotion.update(frame.blendshapes, frame.t_ms, snapshot.quality, extras);
         if (model) pipeline.pushModelResult({ ...model, quality: snapshot.quality });
       }
     } catch (error) {

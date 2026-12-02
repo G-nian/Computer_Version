@@ -747,12 +747,25 @@ function scoreEmotions(faceBlendshapes) {
 /**
  * 连续帧的节流 + EMA。模型结果上限 4 Hz；同一 2 秒窗口内标签抖动明显时，
  * 分数会先被平滑掉，不会一帧一个标签刷进对话。
+ *
+ * `classifier` 可注入：默认是规则版（blendshape → 八类），传入真实模型分类器
+ * （见 emotion-model.js 的 createOnnxClassifier）即可整体替换，事件字段不变。
+ * 注意：本文件必须保持"只依赖 signals.js"，因为它会被拼进 classic worker。
  */
 function createEmotionTracker({
   intervalMs = 250,
   smooth = 0.35,
   minScore = 0.4,
+  classifier = null,
 } = {}) {
+  const active = classifier ?? {
+    modelVersion: EMOTION_MODEL_VERSION,
+    labelVersion: "blendshape-au",
+    labelIds: EMOTION_LABEL_IDS,
+    predict: ({ blendshapes }) => scoreEmotions(blendshapes),
+  };
+  const labelIds = active.labelIds ?? EMOTION_LABEL_IDS;
+
   let smoothed = null;
   let lastEmit = -Infinity;
 
@@ -762,38 +775,48 @@ function createEmotionTracker({
   }
 
   /**
-   * @returns {{t_ms:number, labels:{label_id:string, score:number}[], model_version:string}|null}
-   *   null 表示这一帧不产出可靠结果（无脸、画面质量不足、节流中、证据太弱）。
+   * @param {any} faceBlendshapes MediaPipe 的 Classifications[]
+   * @param {number} t_ms
+   * @param {string} quality
+   * @param {{source?:any, box?:object}} [extras] 真实模型需要原图与脸框
+   * @returns {{t_ms:number, labels:{label_id:string, score:number}[], model_version:string, label_version?:string}|null}
    */
-  function update(faceBlendshapes, t_ms, quality = "good") {
+  function update(faceBlendshapes, t_ms, quality = "good", extras = {}) {
     if (quality !== "good") return null;
     if (!(t_ms - lastEmit >= intervalMs)) return null;
-    const frame = scoreEmotions(faceBlendshapes);
-    if (frame.length === 0) return null;
+    const scores = active.predict({ blendshapes: faceBlendshapes, t_ms, quality, ...extras });
+    if (!Array.isArray(scores) || scores.length === 0) return null;
 
+    const byId = new Map(scores.map((item) => [item.label_id, item.score]));
     smoothed = smoothed === null
-      ? Object.fromEntries(frame.map((item) => [item.label_id, item.score]))
-      : Object.fromEntries(frame.map((item) => [
-        item.label_id,
-        smooth * (smoothed[item.label_id] ?? item.score) + (1 - smooth) * item.score,
+      ? Object.fromEntries(byId)
+      : Object.fromEntries(Array.from(byId, ([id, score]) => [
+        id,
+        smooth * (smoothed[id] ?? score) + (1 - smooth) * score,
       ]));
-    const sorted = EMOTION_LABEL_IDS
+
+    // 顺序以分类器声明的标签表为准，确保与训练侧 label_order 一致
+    const sorted = labelIds
+      .filter((id) => smoothed[id] !== undefined)
       .map((label_id) => ({ label_id, score: smoothed[label_id] }))
       .sort((a, b) => b.score - a.score);
+    if (sorted.length === 0) return null;
 
     const top = sorted[0];
-    // 规则版知道自己的边界：非中性标签低于阈值时宁可不发，
-    // 面板显示“画面里没有明确表情”，而不是编一个标签。
+    // 非中性标签低于阈值时宁可不发，面板显示"没有明确表情"，
+    // 而不是编一个标签；这条对规则版与真实模型同样适用。
     if (top.label_id !== "neutral" && top.score < minScore) return null;
     lastEmit = t_ms;
     return {
       t_ms,
       labels: sorted.filter((item) => item.score >= 0.05).slice(0, 3),
-      model_version: EMOTION_MODEL_VERSION,
+      model_version: active.modelVersion,
+      // 只用于本地校验与调试展示；契约的 model_result 没有这个字段
+      label_version: active.labelVersion ?? undefined,
     };
   }
 
-  return { update, reset };
+  return { update, reset, classifier: active };
 }
 
 /**

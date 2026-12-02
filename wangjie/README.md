@@ -91,6 +91,8 @@ node vision/tools/build_worker.mjs
 | 24 段对照的指标与格式 | 完成 | `evaluation/metrics.py` 可出四类指标；样例日志跑通 |
 | 文档 | 完成 | `wangjie/docs/` 三份 |
 
+| 表情分类器可注入（接郭子毅权重） | 进行中 | emotion-model.js 提供 validateBundle + createOnnxClassifier；preprocess.js 对齐训练规格并有跨语言测试；真实权重未到，ONNX 运行时由页面注入 |
+
 ## 还没做完
 
 - **24 段标注对照**（W5/W7）：素材、标注流程、指标脚本都就绪，缺陈尧武集成层的

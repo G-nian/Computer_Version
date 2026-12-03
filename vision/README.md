@@ -77,6 +77,9 @@ usable = (frame["quality"] == "good" and frame["confidence"] >= 0.5
 {"t_ms": 850, "event": "mouth_motion", "quality": "good", "confidence": 0.82}
 ```
 
+> **接口文档（双向接入）**：`vision/docs/integration.md`
+> —— 别人怎么接本系统、本系统怎么接别人的模型/契约/手势分析，以及"对方完成后改哪一行"。
+
 ## 30 秒跑起来
 
 ```powershell

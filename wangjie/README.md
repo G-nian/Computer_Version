@@ -101,6 +101,8 @@ node vision/tools/build_worker.mjs
 
 | 基线报告进页面 | 完成 | 开摄像头即记录、关摄像头后可一键生成/下载 Markdown 报告；页面只留 `window.visionDemo` 一个对外接口 |
 
+| 双向接口层 | 完成 | `api.js` 声明三个插槽（模型/契约/分析）+ 门面 `createVisionSystem`；`docs/integration.md` 写明对方交付后改哪一行 |
+
 ## 还没做完
 
 - **24 段标注对照**（W5/W7）：素材、标注流程、指标脚本都就绪，缺陈尧武集成层的

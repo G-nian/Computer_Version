@@ -1,0 +1,148 @@
+# 视觉系统接口（双向接入）
+
+版本：`VISION_API_VERSION = 1`（`vision/runtime/api.js`）
+适用：`vision/runtime` 全部模块；页面接入方、模型提供方、契约维护方。
+
+本文档回答两件事：
+
+1. **别人怎么接进这个系统**（页面/其他模块消费视觉结果）；
+2. **系统怎么接别人的交付物**（模型、契约、手势分析），以及对方完成后**改哪一行**就能用。
+
+---
+
+## 一、别人接进系统
+
+### 1.1 页面 / 其他模块：用门面
+
+```js
+import { createVisionSystem } from "./api.js";
+
+const system = createVisionSystem(videoElement, {
+  onObservation: (obs) => {},      // 行为事件 / model_result（离散，带 seq 的那条流）
+  onState: (state) => {},          // 12 Hz 过程量（regions/asym/intensity/affect/events）
+  onCalibration: (result) => {},   // 1.5 s 校准结论（含 52 维基线）
+  onError: (message) => {},
+});
+
+await system.start();              // 等价于 startVision(...)
+system.capabilities;               // { processState, affectState, realModel, gestures }
+system.state;                      // 最近一次过程量
+system.calibration;                // 最近一次校准
+const off = system.subscribe((state) => {});   // 订阅 12 Hz 过程量
+await system.stop();
+```
+
+### 1.2 只有事件、不需要过程量：`attachVision`
+
+```js
+import { attachVision } from "./attach.js";
+const stop = attachVision({ video, send, sessionId, now });
+```
+
+`attach.js` 负责补协议头与 `seq`，并把观察值发给你的传输层（不经页面）。
+
+### 1.3 演示页（demo.html）的桥
+
+页面只暴露一个对象，其他模块从这里进：
+
+```js
+window.visionDemo = {
+  states,                    // 最近一次会话的过程量
+  recording,                 // 正在记录的数组
+  report(),                  // 基线指标对象
+  subscribe(handler),        // 订阅 12 Hz 过程量
+};
+```
+
+### 1.4 字段口径（消费方需要知道）
+
+| 字段 | 出现位置 | 说明 |
+| --- | --- | --- |
+| `event/quality/confidence/seq/t_ms` | 所有事件 | 契约 v1 已有 |
+| `labels[] / model_version` | `model_result` | 标签 id 与 `vision/training/labels.json` 一致 |
+| `emission_status` | `model_result` | `ok` / `unknown`（`unknown` 表示"没看清"，此时 labels 为空） |
+| `regions/asym/intensity/affect/events/blink` | 12 Hz 过程量 | 见 `docs/contract-v2-proposal.md` |
+| `affect.source` | 过程量 | 固定 `blendshape-au-v2`：**动作直算**，不是标签反推 |
+
+---
+
+## 二、系统接别人的交付物
+
+三个插槽，全部在 `api.js` 里声明与校验（`ADAPTER_CONTRACTS`）。
+
+### 2.1 模型插槽（郭子毅）
+
+契约：`{ modelVersion, predict({blendshapes, source, box, t_ms}) → [{label_id, score}], labelVersion?, labelIds? }`
+
+交付后要改的只有一处：
+
+```js
+// 现在（占位）：规则版
+const system = createVisionSystem(video, callbacks, { emotion: true });
+
+// 交付后：注入真实模型（权重包先过 validateBundle）
+const classifier = createOnnxClassifier({ manifest, labels, ort, session });
+const system = createVisionSystem(video, callbacks, {
+  emotionClassifier: classifier,  // ← 唯一改动
+  useWorker: false,               // 真实模型依赖 ESM 运行时，只能主线程
+});
+```
+
+### 2.2 契约插槽（陈尧武）
+
+契约：`{ send(frame), contractVersion }`
+
+```js
+import { createTransportAdapter } from "./api.js";
+
+const transport = createTransportAdapter({
+  contractVersion: 1,          // 升版后改成 2，其余代码不动
+  send: (frame) => socket.send(JSON.stringify(frame)),
+});
+
+// 12 Hz 过程量
+const off = system.subscribe((state) => transport.sendState(state, { sessionId, seq: seq.next() }));
+// 离散事件
+onObservation: (obs) => transport.sendObservation(obs)
+```
+
+行为差异（已实现并有测试）：
+
+| contractVersion | 行为事件 | `affect_state` |
+| --- | --- | --- |
+| 1（当前） | 原样发 | **丢弃**（服务端不认） |
+| 2（升版后） | 原样发 | 转成合法 `affect_state` 帧发出 |
+
+### 2.3 分析插槽（手势/姿态，未定归属）
+
+契约：`{ id, run({landmarks, matrix, t_ms}) → 事件数组, everyN? }`
+
+```js
+const gesture = createAnalysisProvider({
+  id: "gesture",
+  everyN: 2,                       // 手势每 2 帧
+  run: ({ landmarks, t_ms }) => {
+    // 只返回本模块认定的事件；合并进事件流由调用方负责
+    return [{ event: "model_result", labels: [...], model_version: "gesture-rules-v1", t_ms, quality: "good", confidence: 0.6 }];
+  },
+});
+```
+
+调度顺序由 `scheduler.js` 给出（脸每帧、姿态每 3 帧、手势每 2 帧；掉帧先丢姿态）。
+
+---
+
+## 三、就绪条件表
+
+| 交付物 | 提供方 | 我们这边状态 | 对方完成后要改 |
+| --- | --- | --- | --- |
+| 真实表情/扩类权重 | 郭子毅 | 预处理、权重包校验、可注入接口、体检页全就绪 | 注入 `emotionClassifier`（1 行） |
+| 契约 v2（`affect_state` + 新字段） | 陈尧武 | 提案、帧构造与校验、适配器全就绪 | `contractVersion: 2`（1 行） |
+| 手势/姿态模型或规则 | 待定 | 调度器 + 分析插槽 + 测试就绪 | 实现 `run()` 并注册 |
+| 10 分钟录像 | 王杰本人 | 回放台 + 页面一键报告就绪 | 录一段放进 `vision/recordings/` |
+
+## 四、版本与兼容
+
+- `VISION_API_VERSION` 在插槽语义变化时 +1；
+- 契约版本独立于接口版本：接口 v1 同时支持 `contractVersion` 1 与 2；
+- 所有插槽都会在**构造时校验**（缺字段直接抛错），避免"接上了但静默不生效"。

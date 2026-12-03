@@ -142,7 +142,7 @@ test("pipeline：偏头的人校准后质量回到 good，且不刷转头事件"
     if (observation) events.push(observation);
   }
   assert.equal(pipeline.debug().quality, "good", "校准后应判 good");
-  const turns = events.filter((item) => item.event === "head_turn");
+  const turns = events.filter((item) => item.event === "head_turn" && item.phase !== "end");
   assert.ok(turns.length <= 1, `不应刷转头事件，实际 ${turns.length} 条`);
 });
 
@@ -171,6 +171,6 @@ test("校准期间不发事件：没动也不会先冒一条 head_turn", () => {
   assert.equal(reports.length, 1, "校准应完成一次");
   const duringCalibration = emitted.filter((item) => item.t < 600);
   assert.equal(duringCalibration.length, 0, `校准期间不应发事件：${JSON.stringify(duringCalibration)}`);
-  const turns = emitted.filter((item) => item.event === "head_turn");
+  const turns = emitted.filter((item) => item.event === "head_turn" && item.phase !== "end");
   assert.equal(turns.length, 0, `静止不该报转头：${JSON.stringify(turns)}`);
 });

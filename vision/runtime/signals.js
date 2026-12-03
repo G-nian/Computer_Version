@@ -285,10 +285,16 @@ export function createSignalTracker(options = {}) {
   let smoothedMouth = 0;
   let mouthActive = false;
   let mouthAbove = 0;
+  // 事件生命周期（契约 v2 用；v1 服务端忽略这些字段）
+  let mouthStartMs = 0;
+  let mouthPeak = 0;
+  let mouthPeakMs = 0;
   let headTurned = false;
   let headAbove = 0;
   // 本次转头过程中的偏航峰值：没完全回正时，靠"从峰值回落"重新武装
   let headPeak = 0;
+  let headStartMs = 0;
+  let headPeakMs = 0;
   // 慢速参考偏航：跟随"当前保持的头部姿势"。转头事件 = 相对它的一次突变，
   // 这样既不需要人的绝对幅度很大，也不会因为"一直偏着头"而持续报。
   let yawRef = null;
@@ -467,13 +473,36 @@ export function createSignalTracker(options = {}) {
     if (!mouthActive) {
       if (raw >= gate.on) {
         mouthAbove += 1;
-        if (mouthAbove >= thresholds.mouthFramesToArm) mouthActive = true;
+        if (mouthAbove >= thresholds.mouthFramesToArm) {
+          mouthActive = true;
+          mouthStartMs = t;
+          mouthPeak = raw;
+          mouthPeakMs = t;
+        }
       } else {
         mouthAbove = 0;
       }
-    } else if (smoothedMouth <= gate.off && raw <= gate.off) {
-      mouthActive = false;
-      mouthAbove = 0;
+    } else {
+      if (raw > mouthPeak) {
+        mouthPeak = raw;
+        mouthPeakMs = t;
+      }
+      if (smoothedMouth <= gate.off && raw <= gate.off) {
+        mouthActive = false;
+        mouthAbove = 0;
+        return {
+          t_ms: t,
+          event: "mouth_motion",
+          quality,
+          confidence: round3(clamp01(mouthPeak)),
+          phase: "end",
+          start_ms: mouthStartMs,
+          peak_ms: mouthPeakMs,
+          peak_value: round3(clamp01(mouthPeak)),
+          end_ms: t,
+          duration_ms: t - mouthStartMs,
+        };
+      }
     }
 
     // 头部：只在"从回正到偏开"的跨越时刻发一条
@@ -499,12 +528,17 @@ export function createSignalTracker(options = {}) {
         if (fastTurn || headAbove >= thresholds.headFramesToArm) {
           headTurned = true;
           headPeak = headSignal;
+          headStartMs = t;
+          headPeakMs = t;
         }
       } else {
         headAbove = 0;
       }
     } else {
-      if (headSignal > headPeak) headPeak = headSignal;
+      if (headSignal > headPeak) {
+        headPeak = headSignal;
+        headPeakMs = t;
+      }
       // 释放：偏移回到静息水平，或头已经回到绝对中心（基线已归零），
       // 且没有正在发生的大幅移动。这样"转右→回正→转左"不会只报一次。
       const centered = Math.abs(yawSigned) <= thresholds.yawOff;
@@ -517,10 +551,26 @@ export function createSignalTracker(options = {}) {
         Math.abs(lastDelta) >= thresholds.yawFastOn * 0.5 &&
         Math.abs(yawDelta) >= thresholds.yawOn * 0.5;
       if ((yawDev <= thresholds.yawOff || centered || reversed) && (yawSpeed <= 0.12 || reversed)) {
+        const wasEmitted = headEmitted;
         headTurned = false;
         headAbove = 0;
         headEmitted = false;
+        const ended = wasEmitted
+          ? {
+            t_ms: t,
+            event: "head_turn",
+            quality,
+            confidence: round3(clamp01(headPeak / 10)),
+            phase: "end",
+            start_ms: headStartMs,
+            peak_ms: headPeakMs,
+            peak_value: round3(headPeak),
+            end_ms: t,
+            duration_ms: t - headStartMs,
+          }
+          : null;
         headPeak = 0;
+        if (ended) return ended;
       }
     }
     if (pose) prevYawDelta = yawDelta;
@@ -574,6 +624,12 @@ export function createSignalTracker(options = {}) {
         event: "mouth_motion",
         quality,
         confidence: round3(clamp01(Math.max(raw, smoothedMouth))),
+        // 持续张嘴：按冷却刷新同一条事件（start 不变、peak 更新、尚未结束）
+        phase: "start",
+        start_ms: mouthStartMs,
+        peak_ms: mouthPeakMs,
+        peak_value: round3(clamp01(mouthPeak)),
+        end_ms: null,
       };
     }
 
@@ -585,6 +641,11 @@ export function createSignalTracker(options = {}) {
         event: "head_turn",
         quality,
         confidence: round3(clamp01(yaw / (thresholds.yawOn * 2))),
+        phase: "start",
+        start_ms: headStartMs,
+        peak_ms: headPeakMs,
+        peak_value: round3(headPeak),
+        end_ms: null,
       };
     }
 

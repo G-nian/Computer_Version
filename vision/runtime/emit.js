@@ -64,6 +64,8 @@ export function toVisionFrame(observation, context) {
 export const EXTENDED_KEYS = [
   "regions", "asym", "intensity", "affect", "events", "blink", "gaze", "head",
   "emission_status", "label_version", "source",
+  // 事件生命周期（FR1「事件带 start/peak/end」）：契约 v1 服务端忽略，v2 生效
+  "phase", "start_ms", "peak_ms", "peak_value", "end_ms", "duration_ms",
 ];
 
 /**

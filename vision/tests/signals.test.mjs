@@ -12,6 +12,9 @@ import {
   mouthActivity,
 } from "../runtime/signals.js";
 
+/** 只统计"开始"事件：end 事件同样是 head_turn，但不该计入"转了几次" */
+const isHeadStart = (item) => Boolean(item) && item.event === "head_turn" && item.phase !== "end";
+
 /** 造一份"正面、居中、正常大小"的关键点，再按需要改个别点。 */
 function centeredFace(overrides = {}) {
   const points = Array.from({ length: 478 }, () => ({ x: 0.5, y: 0.5 }));
@@ -333,7 +336,7 @@ test("个人偏航基线：天生偏头的人不再被误判成转头", () => {
     if (observation) emitted.push(observation);
   }
   assert.equal(tuned.debug().quality, "good", "设基线后应为 good");
-  assert.equal(emitted.filter((item) => item.event === "head_turn").length, 0, "不该再报转头");
+  assert.equal(emitted.filter((item) => isHeadStart(item)).length, 0, "不该再报转头");
 });
 
 test("转头：小幅单帧尖峰要两帧才触发，大幅快速转头一帧就触发", () => {
@@ -366,7 +369,7 @@ test("转头：一直偏着头也只在跨越时发一条，不再按冷却刷�
   const emitted = [];
   for (let t = 200; t <= 3000; t += 80) {
     const observation = tracker.push({ ...base, landmarks: shifted, t_ms: t });
-    if (observation && observation.event === "head_turn") emitted.push(observation);
+    if (isHeadStart(observation)) emitted.push(observation);
   }
   assert.equal(emitted.length, 1, `持续偏头 3 秒应只发 1 条，实际 ${emitted.length} 条`);
 });
@@ -384,7 +387,7 @@ test("转头两下：左转一次、右转一次，应各发一条", () => {
   const run = (noseX, from, to) => {
     for (let t = from; t <= to; t += 80) {
       const observation = feed(noseX, t);
-      if (observation && observation.event === "head_turn") emitted.push(t);
+      if (isHeadStart(observation)) emitted.push(t);
     }
   };
   run(0.5, 0, 160);    // 正脸打底
@@ -406,7 +409,7 @@ test("连续左右扫头：每换一次向都要记一条，不需要停下来",
   for (let round = 0; round < 2; round += 1) {
     for (const noseX of path) {
       const observation = tracker.push({ ...base, landmarks: at(noseX), t_ms: t });
-      if (observation && observation.event === "head_turn") emitted.push({ t, noseX });
+      if (isHeadStart(observation)) emitted.push({ t, noseX });
       t += 80;
     }
   }

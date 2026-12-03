@@ -564,7 +564,7 @@
               debugEl.textContent =
                 `face=${snapshot.face} quality=${snapshot.quality}` +
                 (snapshot.reasons?.length ? `(${snapshot.reasons.join("/")})` : "") +
-                ` raw=${snapshot.raw} 静息基线=${snapshot.mouthFloor} 起判=${snapshot.mouthGateOn} 偏航峰=${snapshot.yawPeak ?? 0}（起判 0.32）` +
+                ` raw=${snapshot.raw} 静息基线=${snapshot.mouthFloor} 起判=${snapshot.mouthGateOn} 偏航峰=${snapshot.yawPeak ?? 0} 当前偏差=${snapshot.yawDev ?? 0}（起判 0.18）` +
                 ` 窗均=${snapshot.window?.mean} 活跃占比=${snapshot.window?.activeRatio}` +
                 ` gaze=${snapshot.gazeX ?? "?"}${snapshot.lookingAtCamera ? "（看镜头）" : ""}`;
             },

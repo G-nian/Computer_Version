@@ -173,15 +173,19 @@ export function summarize(samples, options = {}) {
  * 只保留在内存里，不落库（文档 §0.4 隐私硬约束）。
  */
 function buildBaseline(faces, settings) {
-  const goodFrames = faces.filter((sample) => sample.quality === "good" && sample.values);
-  if (goodFrames.length < Math.min(3, settings.minFrames)) return null;
+  const withValues = faces.filter((sample) => sample.values);
+  const goodFrames = withValues.filter((sample) => sample.quality === "good");
+  // 好帧优先；但如果一个人的正脸本身被判 low（偏头/偏暗），好帧可能一帧都没有，
+  // 这时退化为"有原值的帧"，否则基线永远建立不起来（偏头 → low → 无基线 死锁）
+  const chosen = goodFrames.length >= Math.min(3, settings.minFrames) ? goodFrames : withValues;
+  if (chosen.length < Math.min(3, settings.minFrames)) return null;
 
   const keys = new Set();
-  for (const frame of goodFrames) for (const key of Object.keys(frame.values)) keys.add(key);
+  for (const frame of chosen) for (const key of Object.keys(frame.values)) keys.add(key);
 
   const values = {};
   for (const key of keys) {
-    const series = goodFrames
+    const series = chosen
       .map((frame) => frame.values[key])
       .filter((value) => Number.isFinite(value))
       .sort((a, b) => a - b);
@@ -191,7 +195,7 @@ function buildBaseline(faces, settings) {
   if (Object.keys(values).length === 0) return null;
 
   return {
-    frames: goodFrames.length,
+    frames: chosen.length,
     values,
     // 头部偏航：mean 是 |yaw| 的均值，signed 用来做个人基线偏移
     yaw: { mean: round3(mean(faces.map((s) => Math.abs(s.yaw))) ?? 0), signed: round3(mean(faces.map((s) => s.yaw)) ?? 0) },

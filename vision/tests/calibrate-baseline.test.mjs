@@ -120,7 +120,9 @@ test("偏航基线不依赖好帧：全 low 也能建立，打破 low→无基�
     calibration.add(faceFrame(t, { quality: "low", yaw: 0.5 }));
   }
   const result = calibration.result();
-  assert.equal(result.baseline, null, "没有 good 帧时 52 维基线仍为空");
+  // 好帧不足时退化用"有原值的帧"，基线仍然建立（否则偏头会死锁）
+  assert.ok(result.baseline, "全 low 时基线也应能建立");
+  assert.ok(result.baseline.frames >= 3, JSON.stringify(result.baseline));
   assert.ok(result.yawBaseline, "但偏航基线必须有");
   assert.ok(Math.abs(result.yawBaseline.signed - 0.5) < 0.01, JSON.stringify(result.yawBaseline));
 });

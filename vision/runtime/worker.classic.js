@@ -52,8 +52,8 @@ const DEFAULT_THRESHOLDS = {
   /** 连续多少帧超过 mouthOn 才认定"在动嘴"，压住单帧噪声 */
   mouthFramesToArm: 2,
   /** 头部偏航（弧度）超过它就算"转头/偏开" */
-  yawOn: 0.32,
-  yawOff: 0.16,
+  yawOn: 0.18,
+  yawOff: 0.08,
   /** 有效人脸面积占画面的下限 */
   minFaceRatio: 0.02,
   /** 亮度 0-255 的下限 */
@@ -76,8 +76,8 @@ const DEFAULT_THRESHOLDS = {
   mouthFloorMax: 0.25,
   /** 转头连续超阈帧数（1 帧尖峰不算转头） */
   headFramesToArm: 2,
-  /** 从峰值回落多少算"这一轮转头结束"（不必精确回到零点） */
-  yawReArmDrop: 0.18,
+  /** 慢速参考偏航的 EMA 系数：约 1.5 s 收敛，用来吸收"一直保持的姿势" */
+  yawRefAlpha: 0.02,
   /** unavailable 的重复上报冷却：人脸检测抖动时不要刷屏 */
   unavailableCooldownMs: 1500,
   /** 人脸重新稳定这么久之后才允许再报一次 unavailable */
@@ -280,6 +280,9 @@ function createSignalTracker(options = {}) {
   let headAbove = 0;
   // 本次转头过程中的偏航峰值：没完全回正时，靠"从峰值回落"重新武装
   let headPeak = 0;
+  // 慢速参考偏航：跟随"当前保持的头部姿势"。转头事件 = 相对它的一次突变，
+  // 这样既不需要人的绝对幅度很大，也不会因为"一直偏着头"而持续报。
+  let yawRef = null;
   // 这一轮转头是否已经发过事件：一直偏着头不能按冷却反复发
   let headEmitted = false;
   let yawOffset = 0;
@@ -357,6 +360,7 @@ function createSignalTracker(options = {}) {
     headAbove = 0;
     headEmitted = false;
     headPeak = 0;
+    yawRef = null;
   }
 
   function reset() {
@@ -460,22 +464,28 @@ function createSignalTracker(options = {}) {
 
     // 头部：只在"从回正到偏开"的跨越时刻发一条
     const yaw = pose ? Math.abs(pose.yaw - yawOffset) : 0;
+    const yawSigned = pose ? pose.yaw : 0;
+    if (pose) {
+      // 慢速参考跟随当前姿势；dev = 相对它的瞬时偏移（转头就是一次 dev 突变）
+      yawRef = yawRef === null ? yawSigned : yawRef + (yawSigned - yawRef) * thresholds.yawRefAlpha;
+    }
+    const yawDev = pose ? Math.abs(yawSigned - (yawRef ?? yawSigned)) : 0;
+
     if (!headTurned) {
-      if (yaw >= thresholds.yawOn) {
+      if (yawDev >= thresholds.yawOn) {
         headAbove += 1;
         if (headAbove >= thresholds.headFramesToArm) {
           headTurned = true;
-          headPeak = yaw;
+          headPeak = yawDev;
         }
       } else {
         headAbove = 0;
       }
     } else {
-      if (yaw > headPeak) headPeak = yaw;
-      // 回正到释放阈值以下，或从峰值明显回落（人转头后常常不会精确回到零点），都算这一轮结束
-      const backToCenter = yaw <= thresholds.yawOff;
-      const swungBack = headPeak - yaw >= thresholds.yawReArmDrop;
-      if (backToCenter || swungBack) {
+      if (yawDev > headPeak) headPeak = yawDev;
+      // 慢速参考会跟随当前姿势，dev 自然回落到 off；只认这一个释放条件，
+      // 否则持续偏头时 dev 的缓慢下降会被误判成"又转了一次"
+      if (yawDev <= thresholds.yawOff) {
         headTurned = false;
         headAbove = 0;
         headEmitted = false;
@@ -494,6 +504,7 @@ function createSignalTracker(options = {}) {
       yaw: round3(yaw),
       // 本轮流头的峰值偏航：现场调阈值时最有用
       yawPeak: round3(headPeak),
+      yawDev: round3(yawDev),
       // 带符号的原始偏航：个人基线要它，取绝对值会丢符号
       yawSigned: pose ? round3(pose.yaw) : 0,
       headTurned,
@@ -1139,15 +1150,19 @@ function summarize(samples, options = {}) {
  * 只保留在内存里，不落库（文档 §0.4 隐私硬约束）。
  */
 function buildBaseline(faces, settings) {
-  const goodFrames = faces.filter((sample) => sample.quality === "good" && sample.values);
-  if (goodFrames.length < Math.min(3, settings.minFrames)) return null;
+  const withValues = faces.filter((sample) => sample.values);
+  const goodFrames = withValues.filter((sample) => sample.quality === "good");
+  // 好帧优先；但如果一个人的正脸本身被判 low（偏头/偏暗），好帧可能一帧都没有，
+  // 这时退化为"有原值的帧"，否则基线永远建立不起来（偏头 → low → 无基线 死锁）
+  const chosen = goodFrames.length >= Math.min(3, settings.minFrames) ? goodFrames : withValues;
+  if (chosen.length < Math.min(3, settings.minFrames)) return null;
 
   const keys = new Set();
-  for (const frame of goodFrames) for (const key of Object.keys(frame.values)) keys.add(key);
+  for (const frame of chosen) for (const key of Object.keys(frame.values)) keys.add(key);
 
   const values = {};
   for (const key of keys) {
-    const series = goodFrames
+    const series = chosen
       .map((frame) => frame.values[key])
       .filter((value) => Number.isFinite(value))
       .sort((a, b) => a - b);
@@ -1157,7 +1172,7 @@ function buildBaseline(faces, settings) {
   if (Object.keys(values).length === 0) return null;
 
   return {
-    frames: goodFrames.length,
+    frames: chosen.length,
     values,
     // 头部偏航：mean 是 |yaw| 的均值，signed 用来做个人基线偏移
     yaw: { mean: round3(mean(faces.map((s) => Math.abs(s.yaw))) ?? 0), signed: round3(mean(faces.map((s) => s.yaw)) ?? 0) },

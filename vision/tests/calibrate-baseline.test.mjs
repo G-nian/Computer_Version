@@ -143,3 +143,32 @@ test("pipeline：偏头的人校准后质量回到 good，且不刷转头事件"
   const turns = events.filter((item) => item.event === "head_turn");
   assert.ok(turns.length <= 1, `不应刷转头事件，实际 ${turns.length} 条`);
 });
+
+test("校准期间不发事件：没动也不会先冒一条 head_turn", () => {
+  const reports = [];
+  const pipeline = createPipeline({
+    calibrateMs: 600,
+    driftFrames: 999,
+    onCalibration: (result) => reports.push(result),
+  });
+  // 一个"天生偏头"的正脸：偏航超过阈值，校准前会被误判
+  const landmarks = Array.from({ length: 478 }, (_, i) => ({ x: i % 2 ? 0.45 : 0.62, y: i % 3 ? 0.42 : 0.8 }));
+  const blend = (pairs) => [{ categories: pairs.map(([categoryName, score]) => ({ categoryName, score })) }];
+  const emitted = [];
+
+  for (let t = 0; t <= 1600; t += 60) {
+    const observation = pipeline.feed({
+      t_ms: t,
+      landmarks,
+      blendshapes: blend([["jawOpen", 0.02], ["browInnerUp", 0.05]]),
+      brightness: 130,
+    });
+    if (observation) emitted.push({ t, event: observation.event });
+  }
+
+  assert.equal(reports.length, 1, "校准应完成一次");
+  const duringCalibration = emitted.filter((item) => item.t < 600);
+  assert.equal(duringCalibration.length, 0, `校准期间不应发事件：${JSON.stringify(duringCalibration)}`);
+  const turns = emitted.filter((item) => item.event === "head_turn");
+  assert.equal(turns.length, 0, `静止不该报转头：${JSON.stringify(turns)}`);
+});

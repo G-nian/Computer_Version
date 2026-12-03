@@ -1500,6 +1500,8 @@ function createPipeline(options = {}) {
      * @returns {{t_ms:number,event:string,quality:string,confidence:number}|null}
      */
     feed(frame) {
+      // 校准窗口内不对外发事件：此时还没有个人基线，"没动"也可能被判成转头
+      const calibrating = Boolean(calibration && !calibrationReported);
       const observation = tracker.push(frame);
       const snapshot = tracker.debug();
 
@@ -1519,7 +1521,9 @@ function createPipeline(options = {}) {
         if (calibration.done()) {
           calibrationReported = true;
           calibrationSummary = calibration.result();
-          // 个人头部偏航基线：正脸不等于 0 度
+          // 校准结束：先清掉校准期间的内部状态（否则"校准中已经在转头"会残留），
+          // 再应用个人偏航基线。正脸不等于 0 度，这是每个人的差异。
+          tracker.reset();
           tracker.setYawBaseline(
             calibrationSummary?.yawBaseline?.signed ??
             calibrationSummary?.baseline?.yaw?.signed ??
@@ -1531,6 +1535,11 @@ function createPipeline(options = {}) {
         checkDrift(snapshot);
       }
 
+      if (calibrating) {
+        // 判据照常回传（页面要显示"校准中"），但不发事件
+        if (options.onDebug) options.onDebug(snapshot, null);
+        return null;
+      }
       if (observation && options.onObservation) options.onObservation(observation);
       // M4：每帧都回调判据快照（与是否发事件无关），供调试面板展示依据
       if (options.onDebug) options.onDebug(snapshot, observation);
@@ -1549,6 +1558,12 @@ function createPipeline(options = {}) {
       if (calibration && !calibrationReported) {
         calibrationReported = true;
         calibrationSummary = calibration.result();
+        tracker.reset();
+        tracker.setYawBaseline(
+          calibrationSummary?.yawBaseline?.signed ??
+          calibrationSummary?.baseline?.yaw?.signed ??
+          0
+        );
         options.onCalibration?.(calibrationSummary);
       }
     },

@@ -206,7 +206,13 @@ export function headPose(landmarks) {
 
   const chinDx = Math.abs(chin.y - eyeMidY) || 1;
   const pitch = clamp((nose.y - eyeMidY) / chinDx, 0, 1) * 2 - 1;
-  return { yaw, pitch, eyeSpan, noseX: nose.x, yawCenter };
+
+  // roll：两眼外角连线的倾角（度）。歪头就是这条线变斜。
+  let roll = 0;
+  if (rOut && lOut) {
+    roll = (Math.atan2(rOut.y - lOut.y, rOut.x - lOut.x) * 180) / Math.PI;
+  }
+  return { yaw, pitch, roll, eyeSpan, noseX: nose.x, yawCenter };
 }
 
 /**
@@ -588,6 +594,7 @@ export function createSignalTracker(options = {}) {
       yawPeak: round3(headPeak),
       // 最原始的输入：用来区分"帧没更新"与"算法算错"
       yawRaw: pose ? round3(pose.yaw) : 0,
+      roll: pose ? round3(pose.roll ?? 0) : 0,
       yawRatio: pose ? round3(pose.yawRatio ?? 0) : 0,
       eyeSpan: pose ? round3(pose.eyeSpan ?? 0) : 0,
       yawDev: round3(yawDev),

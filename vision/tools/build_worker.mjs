@@ -34,6 +34,8 @@ const parts = [
   "",
   toClassic("emotion/events.js"),
   "",
+  toClassic("emotion/gestures.js"),
+  "",
   toClassic("calibrate.js"),
   "",
   toClassic("emotion.js"),

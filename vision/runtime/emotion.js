@@ -17,6 +17,7 @@ import { blendshapeMap, clamp01 } from "./signals.js";
 import { asymmetry, blinkStats, intensity, regionStats } from "./emotion/features.js";
 import { AFFECT_SOURCE, checkConsistency, estimateAffect } from "./emotion/affect.js";
 import { createEventDetector } from "./emotion/events.js";
+import { createGestureDetector } from "./emotion/gestures.js";
 
 export const EMOTION_MODEL_VERSION = "blendshape-au-v1";
 export const EMOTION_LABEL_IDS = [
@@ -121,6 +122,8 @@ export function createEmotionTracker({
   };
   const labelIds = active.labelIds ?? EMOTION_LABEL_IDS;
   const detector = events ? createEventDetector() : null;
+  // 姿态手势（点头/摇头/歪头）与表情事件互不影响，各自维护生命周期
+  const gestures = events ? createGestureDetector() : null;
 
   let smoothed = null;
   let lastEmit = -Infinity;
@@ -144,6 +147,7 @@ export function createEmotionTracker({
     lastConfidence = 0;
     lastEmission = "unknown";
     detector?.reset();
+    gestures?.reset();
   }
 
   /**
@@ -167,6 +171,7 @@ export function createEmotionTracker({
     if (!classifier && !hasMap) return null;
     // 事件每帧都跑（事件需要连续帧才能定起止），输出按 stateIntervalMs 节流
     const fired = detector ? detector.update({ map, gaze: extras.gaze ?? null, head: extras.head ?? null, t_ms }) : [];
+    const gestured = gestures ? gestures.update({ head: extras.head ?? null, t_ms }) : [];
 
     const stateDue = t_ms - lastStateEmit >= stateIntervalMs;
     // 标签只在 good 质量下发（低光/偏头时不编情绪）
@@ -246,7 +251,7 @@ export function createEmotionTracker({
             : {}),
         }
         : undefined,
-      events: fired.length ? fired : undefined,
+      events: fired.length || gestured.length ? [...fired, ...gestured] : undefined,
       gaze: extras.gaze ?? undefined,
       head: extras.head ?? undefined,
     };

@@ -295,6 +295,8 @@ function createSignalTracker(options = {}) {
   // 这样既不需要人的绝对幅度很大，也不会因为"一直偏着头"而持续报。
   let yawRef = null;
   let prevYawSigned = null;
+  // 上一帧的带符号角速度：转向反了（符号翻转）说明这一轮结束
+  let prevYawDelta = 0;
   // 这一轮转头是否已经发过事件：一直偏着头不能按冷却反复发
   let headEmitted = false;
   let yawOffset = 0;
@@ -374,6 +376,7 @@ function createSignalTracker(options = {}) {
     headPeak = 0;
     yawRef = null;
     prevYawSigned = null;
+    prevYawDelta = 0;
   }
 
   function reset() {
@@ -484,9 +487,12 @@ function createSignalTracker(options = {}) {
     }
     const yawDev = pose ? Math.abs(yawSigned - (yawRef ?? yawSigned)) : 0;
     // 角速度：快速转头时参考来不及跟，靠它兜住（噪声一般在 0.03 以下）
-    const yawSpeed = pose && prevYawSigned !== null ? Math.abs(yawSigned - prevYawSigned) : 0;
+    const yawDelta = pose && prevYawSigned !== null ? yawSigned - prevYawSigned : 0;
+    const yawSpeed = Math.abs(yawDelta);
     if (pose) prevYawSigned = yawSigned;
     const headSignal = Math.max(yawDev, yawSpeed);
+    // 比较结束后再更新，避免自己和自己比
+    const lastDelta = prevYawDelta;
 
     if (!headTurned) {
       const fastTurn = headSignal >= thresholds.yawFastOn;
@@ -504,13 +510,22 @@ function createSignalTracker(options = {}) {
       // 释放：偏移回到静息水平，或头已经回到绝对中心（基线已归零），
       // 且没有正在发生的大幅移动。这样"转右→回正→转左"不会只报一次。
       const centered = Math.abs(yawSigned) <= thresholds.yawOff;
-      if ((yawDev <= thresholds.yawOff || centered) && yawSpeed <= 0.12) {
+      // 换向：上一帧在往一个方向转、这一帧往反方向转。
+      // 连续左右扫头时速度始终不小，靠它把"每一次转头"切开。
+      const reversed =
+        Math.sign(yawDelta) !== 0 &&
+        Math.sign(lastDelta) !== 0 &&
+        Math.sign(yawDelta) !== Math.sign(lastDelta) &&
+        Math.abs(lastDelta) >= thresholds.yawFastOn * 0.5 &&
+        Math.abs(yawDelta) >= thresholds.yawOn * 0.5;
+      if ((yawDev <= thresholds.yawOff || centered || reversed) && (yawSpeed <= 0.12 || reversed)) {
         headTurned = false;
         headAbove = 0;
         headEmitted = false;
         headPeak = 0;
       }
     }
+    if (pose) prevYawDelta = yawDelta;
 
     // M4：每帧都更新调试快照（含命中的具体依据），与是否发事件无关
     lastDebug = {
@@ -529,6 +544,7 @@ function createSignalTracker(options = {}) {
       eyeSpan: pose ? round3(pose.eyeSpan ?? 0) : 0,
       yawDev: round3(yawDev),
       yawSpeed: round3(yawSpeed),
+      yawDelta: round3(yawDelta),
       headSignal: round3(headSignal),
       // 带符号的原始偏航：个人基线要它，取绝对值会丢符号
       yawSigned: pose ? round3(pose.yaw) : 0,

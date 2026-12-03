@@ -393,3 +393,24 @@ test("转头两下：左转一次、右转一次，应各发一条", () => {
   run(0.38, 880, 1200); // 向左转
   assert.equal(emitted.length, 2, "应发 2 条，实际 " + emitted.length + " 条：" + emitted);
 });
+
+test("连续左右扫头：每换一次向都要记一条，不需要停下来", () => {
+  const at = (noseX) => centeredFace({ 1: { x: noseX, y: 0.55 } });
+  const tracker = createSignalTracker();
+  const base = { blendshapes: blend([["jawOpen", 0.02]]), brightness: 130 };
+  const emitted = [];
+
+  // 模拟连续扫动：每次经过 2–3 帧到达另一侧，中间不停顿
+  const path = [0.5, 0.56, 0.62, 0.68, 0.62, 0.56, 0.5, 0.44, 0.38, 0.32, 0.38, 0.44, 0.5, 0.56, 0.62, 0.68];
+  let t = 0;
+  for (let round = 0; round < 2; round += 1) {
+    for (const noseX of path) {
+      const observation = tracker.push({ ...base, landmarks: at(noseX), t_ms: t });
+      if (observation && observation.event === "head_turn") emitted.push({ t, noseX });
+      t += 80;
+    }
+  }
+
+  // 两轮扫动 = 至少 4 次换向，应各记一条（允许边界少一条，但不能只有 1 条）
+  assert.ok(emitted.length >= 3, "连续扫头应每换向记一条，实际 " + emitted.length + " 条：" + JSON.stringify(emitted));
+});

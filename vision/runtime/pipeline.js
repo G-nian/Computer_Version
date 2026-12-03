@@ -95,6 +95,9 @@ export function createPipeline(options = {}) {
 
     /** 扩类/表情结果：label 与 model_version 的约束见 contracts/events.v1.json */
     pushModelResult(payload) {
+      // 校准还没结束就拿到了表情标签：此时还没有个人基线，先不对外发，
+      // 否则开局会先冒一条 model_result（neutral），看着像"系统自己判断了情绪"
+      if (calibration && !calibrationReported) return null;
       const observation = tracker.pushModelResult(payload);
       if (options.onObservation) options.onObservation(observation);
       return observation;
@@ -116,6 +119,11 @@ export function createPipeline(options = {}) {
     },
 
     /** 当前的 52 维基线（可能为 null） */
+    /** 是否还在校准窗口内（此时不应发任何事件，包括 model_result） */
+    get calibrating() {
+      return Boolean(calibration && !calibrationReported);
+    },
+
     get baseline() {
       return calibrationSummary?.baseline ?? null;
     },

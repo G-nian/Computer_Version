@@ -255,15 +255,17 @@ egions | 眉 / 眼 / 口鼻 / 下颌的均值与峰值 | 52 维 blendshape 聚�
 
 ### 输出速率与分时调度（第 3 步）
 
-- **双速率**：过程量（regions/asym/intensity/affect/events/blink）按 emotionStateIntervalMs（默认 83 ms ≈ 12 Hz）输出；
-  标签（model_result）仍按 emotionIntervalMs（默认 250 ms = 4 Hz），且默认 onlyOnChange——
-  标签与置信度稳定时不重复发，避免 12 Hz 把服务端刷爆。
-- **调用方约定**：只有 state.emit_model_result === true 时才 pushModelResult；
-  其余 12 Hz 过程量走 onEmotion（页面/证据面板消费，不进事件流）。
-- **调度接口**：ision/runtime/scheduler.js 定义脸每帧、姿态每 3 帧、手势每 2 帧，
-  掉帧时按 DROP_ORDER = [pose, gesture] 减负（先丢姿态、再丢手势，脸永远不丢）。
-  手势/姿态分析尚未接入，模块与测试已就位，接入时把 plan() 当这一帧跑不跑的依据即可。
-
+- **双速率**：过程量（regions/asym/intensity/affect/events/blink）按 emotionStateIntervalMs
+  （默认 83 ms ≈ 12 Hz）输出；标签（model_result）按 emotionIntervalMs（默认 250 ms = 4 Hz），
+  且默认 onlyOnChange，稳定时不重复发。
+- **分时调度已接入帧循环**（主线程与 Worker 两条路径）：
+  · 正常情况下**每帧全跑**（脸/姿态/手势），这是为了守住事件延迟 ≤300 ms；
+  · 单帧推理耗时连续超预算（默认约 1.3× 帧预算、连续 6 帧）才降级：
+    先按每 3 帧抽姿态，再把手势一起丢掉，**脸永远不丢**；
+  · 连续富余（30 帧低于 60% 预算）逐级恢复；
+  · onStats 带 level（0/1/2），页面可直接看到当前是否降级。
+- 说明：文档同时要求「姿态每 3–5 帧」和「事件 P95 ≤300 ms」。按 3 帧节奏，转头要连续两帧
+  才触发，延迟会超过 300 ms，所以把「抽帧」实现为**降级手段**而不是常态。
 
 ## 性能基线回放台（第 5 步）
 

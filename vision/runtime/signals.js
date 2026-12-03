@@ -469,7 +469,9 @@ export function createSignalTracker(options = {}) {
       thresholds,
       yawOffset,
     });
-    const pose = headPose(frame.landmarks);
+    // 调度器降级时丢姿态（先丢它、再丢手势），脸的关键点与表情不受影响
+    const allowPose = !frame.plan || frame.plan.pose !== false;
+    const pose = allowPose ? headPose(frame.landmarks) : null;
     const gaze = eyeGaze(frame.landmarks);
     const windowStats = updateWindow(t, raw);
 

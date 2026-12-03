@@ -17,6 +17,7 @@
 
 import { createPipeline } from "./pipeline.js";
 import { eyeGaze, faceBox, headPose } from "./signals.js";
+import { createBudgetGovernor, createFrameScheduler } from "./scheduler.js";
 import { createEmotionTracker } from "./emotion.js";
 
 export const DEFAULT_OPTIONS = {
@@ -103,7 +104,7 @@ export async function startVision(videoElement, onObservation, options = {}) {
  * 实测帧率统计：processed 是"真正跑完推理的帧数"，不是 rAF 次数。
  * 基线要求记录 10–15 FPS 的实测值，以及 GPU/CPU delegate 的对比。
  */
-function createStats(config, clock) {
+function createStats(config, clock, levelOf = null) {
   const state = { processed: 0, errors: 0, last: clock(), startedAt: clock() };
   const timer = setInterval(() => {
     if (!config.onStats) return;
@@ -116,6 +117,7 @@ function createStats(config, clock) {
       elapsedMs: now - state.startedAt,
       delegate: config.delegate,
       useWorker: config.useWorker,
+      level: levelOf ? levelOf() : 0,
     });
     state.processed = 0;
     state.errors = 0;
@@ -152,7 +154,14 @@ async function startOnMainThread(videoElement, onObservation, config, clock) {
     },
     onCalibrationStale: (reasons) => config.onCalibrationStale?.(reasons),
   });
-  const stats = createStats(config, clock);
+  // 分时调度：正常每帧全跑（保延迟），持续超预算才按先丢姿态、再丢手势降级
+  const scheduler = createFrameScheduler({ schedule: config.schedule });
+  const stats = createStats(config, clock, () => scheduler.level);
+  const governor = createBudgetGovernor({
+    budgetMs: config.budgetMs ?? (1000 / Math.max(6, config.fps)) * 1.3,
+    degradeAfter: config.degradeAfter ?? 6,
+    recoverAfter: config.recoverAfter ?? 30,
+  });
   // MediaPipe 的 blendshape 已经在 result 里，不再额外加载分类器；
   // 规则版只输出 model_result，不改变嘴部/转头事件。
   const emotion = config.emotion
@@ -196,7 +205,13 @@ async function startOnMainThread(videoElement, onObservation, config, clock) {
     if (now - lastInferMs < frameInterval) return;
     if (videoElement.readyState < 2 || !videoElement.videoWidth) return;
     try {
+      const inferStart = config.now();
       const result = landmarker.detectForVideo(videoElement, now);
+      // 用真实推理耗时驱动降级，而不是拍脑袋的帧率
+      const level = governor.sample(config.now() - inferStart);
+      while (scheduler.level < level) scheduler.degrade();
+      while (scheduler.level > level) scheduler.recover();
+      const plan = scheduler.plan();
       lastInferMs = now;
       stats.countFrame();
       const face = result?.faceLandmarks?.[0] ?? null;
@@ -205,6 +220,7 @@ async function startOnMainThread(videoElement, onObservation, config, clock) {
         landmarks: face,
         blendshapes: result?.faceBlendshapes ?? null,
         brightness: face ? estimateBrightness() : null,
+        plan,
       };
       if (config.onFrame) config.onFrame(frame, result);
       pipeline.feed(frame);
@@ -213,7 +229,7 @@ async function startOnMainThread(videoElement, onObservation, config, clock) {
         const snapshot = pipeline.debug();
         // 真实模型需要原图与脸框；规则版会忽略这两个字段。gaze/head 供 FR1 事件与过程量使用。
         const extras = face
-          ? { source: videoElement, box: faceBox(face), gaze: eyeGaze(face), head: headPose(face) }
+          ? { source: videoElement, box: faceBox(face), gaze: eyeGaze(face), head: headPose(face), plan }
           : {};
         const model = emotion.update(frame.blendshapes, frame.t_ms, snapshot.quality, extras);
         // 弱证据（emission_status=unknown）不发 model_result：契约要求 labels 非空，
@@ -339,6 +355,7 @@ async function startWithWorker(videoElement, onObservation, config, clock) {
     } else if (message.type === "tick") {
       inFlight = false;
       stats.countFrame();
+      workerLevel = typeof message.level === "number" ? message.level : workerLevel;
     } else if (message.type === "error") {
       stats.countError();
       config.onError?.(message.message);

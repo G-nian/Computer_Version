@@ -171,7 +171,9 @@ export function createEmotionTracker({
     if (!classifier && !hasMap) return null;
     // 事件每帧都跑（事件需要连续帧才能定起止），输出按 stateIntervalMs 节流
     const fired = detector ? detector.update({ map, gaze: extras.gaze ?? null, head: extras.head ?? null, t_ms }) : [];
-    const gestured = gestures ? gestures.update({ head: extras.head ?? null, t_ms }) : [];
+    // 调度器说这一帧丢手势（降级），就跳过手势分析；脸与表情不受影响
+    const runGestures = gestures && extras.plan?.gesture !== false;
+    const gestured = runGestures ? gestures.update({ head: extras.head ?? null, t_ms }) : [];
 
     const stateDue = t_ms - lastStateEmit >= stateIntervalMs;
     // 标签只在 good 质量下发（低光/偏头时不编情绪）

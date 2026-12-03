@@ -38,16 +38,20 @@ export function createFrameScheduler({ schedule = {}, maxLevel = DROP_ORDER.leng
   function plan() {
     const current = index;
     index += 1;
-    const pose = current % Math.max(1, every.poseEvery) === 0;
-    const gesture = current % Math.max(1, every.gestureEvery) === 0;
-    return {
-      face: true,
-      // 降级时按 DROP_ORDER 依次关掉
-      pose: level >= 1 ? false : pose,
-      gesture: level >= 2 ? false : gesture,
-      level,
-      index: current,
-    };
+
+    // 正常情况（level 0）：每帧全跑。
+    // 原因是文档同时要求「姿态每 3–5 帧」和「事件 P95 ≤300 ms」——
+    // 按 3 帧节奏转头要两帧才触发，延迟会超 300 ms，所以只在降级时才抽帧。
+    if (level === 0) {
+      return { face: true, pose: true, gesture: true, level, index: current };
+    }
+    if (level === 1) {
+      // 一级降级：优先丢姿态 → 姿态改为每 3 帧
+      const pose = current % Math.max(1, every.poseEvery) === 0;
+      return { face: true, pose, gesture: true, level, index: current };
+    }
+    // 二级：姿态和手势都丢，只剩脸（脸永远不丢）
+    return { face: true, pose: false, gesture: false, level, index: current };
   }
 
   /** 超预算：按姿态 → 手势的顺序减负（脸永远保留） */
@@ -73,6 +77,56 @@ export function createFrameScheduler({ schedule = {}, maxLevel = DROP_ORDER.leng
     /** 当前被丢掉的分析（供日志/答辩展示） */
     get dropped() {
       return DROP_ORDER.slice(0, level);
+    },
+  };
+}
+
+/**
+ * 预算调节器：根据每帧耗时决定是否降级。
+ *
+ * 为什么需要它：文档同时要求「姿态每 3–5 帧」与「事件 P95 ≤300 ms」。
+ * 按 3 帧节奏，转头要连续 2 帧才触发，延迟会超过 300 ms。
+ * 所以正常情况**每帧都跑**（保延迟），只有在持续超预算时才按 DROP_ORDER 减负：
+ * 先丢姿态（降到每 3 帧），再丢手势，脸永远不丢。
+ */
+export function createBudgetGovernor({ budgetMs = 90, degradeAfter = 6, recoverAfter = 30 } = {}) {
+  let level = 0;
+  let slowStreak = 0;
+  let fastStreak = 0;
+
+  return {
+    /** 喂一帧的耗时（毫秒），返回当前降级级别 0..2 */
+    sample(elapsedMs) {
+      if (elapsedMs > budgetMs) {
+        slowStreak += 1;
+        fastStreak = 0;
+        if (slowStreak >= degradeAfter) {
+          level = Math.min(DROP_ORDER.length, level + 1);
+          slowStreak = 0;
+        }
+      } else if (elapsedMs < budgetMs * 0.6) {
+        fastStreak += 1;
+        slowStreak = 0;
+        if (fastStreak >= recoverAfter) {
+          level = Math.max(0, level - 1);
+          fastStreak = 0;
+        }
+      } else {
+        slowStreak = 0;
+        fastStreak = 0;
+      }
+      return level;
+    },
+    get level() {
+      return level;
+    },
+    get dropped() {
+      return DROP_ORDER.slice(0, level);
+    },
+    reset() {
+      level = 0;
+      slowStreak = 0;
+      fastStreak = 0;
     },
   };
 }

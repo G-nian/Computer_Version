@@ -42,6 +42,8 @@ const parts = [
   "",
   toClassic("pipeline.js"),
   "",
+  toClassic("scheduler.js"),
+  "",
   toClassic("worker.classic.body.js"),
   "",
 ];

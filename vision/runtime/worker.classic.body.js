@@ -14,6 +14,8 @@
 var visionLandmarker = null;
 var visionPipeline = null;
 var visionEmotion = null;
+var visionScheduler = null;
+var visionGovernor = null;
 var visionProbe = null;
 var visionProbeCtx = null;
 var visionConfig = null;
@@ -87,6 +89,13 @@ async function visionInit(config) {
   });
   // 若校准在表情模块创建之前就已产出（极短窗口），补一次
   if (visionEmotion && visionPipeline.baseline) visionEmotion.setBaseline(visionPipeline.baseline);
+  // 分时调度（与主线程同一套语义）：正常每帧全跑，超预算才丢姿态/手势
+  visionScheduler = createFrameScheduler({ schedule: config.schedule });
+  visionGovernor = createBudgetGovernor({
+    budgetMs: config.budgetMs || (1000 / Math.max(6, config.fps || 12)) * 1.3,
+    degradeAfter: config.degradeAfter || 6,
+    recoverAfter: config.recoverAfter || 30,
+  });
   visionStage("pipeline", t, t0);
 
   t = performance.now();
@@ -145,17 +154,24 @@ self.onmessage = async function (event) {
     var tMs = message.t_ms;
     if (!visionLandmarker || !visionPipeline) {
       if (bitmap && bitmap.close) bitmap.close();
-      self.postMessage({ type: "tick", t_ms: tMs });
+      self.postMessage({ type: "tick", t_ms: tMs, level: visionScheduler ? visionScheduler.level : 0 });
       return;
     }
     try {
+      var inferStart = performance.now();
       var result = visionLandmarker.detectForVideo(bitmap, tMs);
+      var elapsed = performance.now() - inferStart;
+      var level = visionGovernor ? visionGovernor.sample(elapsed) : 0;
+      while (visionScheduler && visionScheduler.level < level) visionScheduler.degrade();
+      while (visionScheduler && visionScheduler.level > level) visionScheduler.recover();
+      var plan = visionScheduler ? visionScheduler.plan() : { face: true, pose: true, gesture: true };
       var face = result && result.faceLandmarks && result.faceLandmarks[0] ? result.faceLandmarks[0] : null;
       var frame = {
         t_ms: tMs,
         landmarks: face,
         blendshapes: result ? result.faceBlendshapes : null,
         brightness: face ? visionEstimateBrightness(bitmap) : null,
+        plan: plan,
       };
       visionPipeline.feed(frame);
       if (visionEmotion && frame.blendshapes) {
@@ -167,6 +183,7 @@ self.onmessage = async function (event) {
         var model = visionEmotion.update(frame.blendshapes, tMs, snapshot.quality, {
           gaze: gaze,
           head: head,
+          plan: plan,
         });
         // 弱证据不发 model_result（labels 必须非空；未知结果不触发分类反馈）
         // 12 Hz 过程量回传：页面录制基线报告需要（只在页面传了 onEmotion 时才开）
@@ -201,7 +218,7 @@ self.onmessage = async function (event) {
       });
     } finally {
       if (bitmap && bitmap.close) bitmap.close();
-      self.postMessage({ type: "tick", t_ms: tMs });
+      self.postMessage({ type: "tick", t_ms: tMs, level: visionScheduler ? visionScheduler.level : 0 });
     }
   }
 };

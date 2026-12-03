@@ -185,6 +185,8 @@ function buildBaseline(faces, settings) {
   return {
     frames: goodFrames.length,
     values,
+    // 头部偏航：mean 是 |yaw| 的均值，signed 用来做个人基线偏移
+    yaw: { mean: round3(mean(faces.map((s) => Math.abs(s.yaw))) ?? 0), signed: round3(mean(faces.map((s) => s.yaw)) ?? 0) },
     // 与 features.regionStats 同口径的区域聚合，直接喂给 intensity()
     regions: regionStats(values),
   };

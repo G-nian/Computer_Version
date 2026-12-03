@@ -40,7 +40,11 @@ test("张嘴+瞪眼+抬眉被判为惊讶", () => {
 test("tracker 只接受 good 质量，并按 4 Hz 节流", () => {
   const tracker = createEmotionTracker({ intervalMs: 250, smooth: 0, minScore: 0.4 });
   const face = blend([["mouthSmileLeft", 0.8], ["mouthSmileRight", 0.8]]);
-  assert.equal(tracker.update(face, 0, "low"), null);
+  // 新语义：low 仍产出过程量（供录制/证据），但不发标签
+  const low = tracker.update(face, 0, "low");
+  assert.ok(low, "low 质量应仍返回过程量");
+  assert.deepEqual(low.labels, []);
+  assert.equal(low.emit_model_result, false);
   const first = tracker.update(face, 0, "good");
   assert.equal(first.event, undefined);
   assert.equal(first.model_version, EMOTION_MODEL_VERSION);

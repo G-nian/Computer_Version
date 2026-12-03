@@ -308,3 +308,36 @@ test("tracker.pushModelResult 强制 model_version 与非空 labels", () => {
   assert.deepEqual(observation.labels, [{ label_id: "smile", score: 0.9123 }]);
   assert.equal(observation.confidence, 0.9123);
 });
+
+test("个人偏航基线：天生偏头的人不再被误判成转头", () => {
+  const shifted = centeredFace();
+  shifted[1] = { x: 0.62, y: 0.55 };
+  const yaw = headPose(shifted).yaw;
+  assert.ok(Math.abs(yaw) > DEFAULT_THRESHOLDS.yawOn, "测试用的脸应确实超过阈值");
+
+  // 无基线：判 low，并在连续两帧后报 head_turn
+  const raw = createSignalTracker();
+  const base = { landmarks: shifted, blendshapes: blend([["jawOpen", 0.02]]), brightness: 130 };
+  raw.push({ ...base, t_ms: 0 });
+  assert.equal(raw.debug().quality, "low", "未校准时正脸也会被判偏头");
+
+  // 有基线：质量回到 good，且不报 head_turn
+  const tuned = createSignalTracker();
+  tuned.setYawBaseline(yaw);
+  const emitted = [];
+  for (let t = 0; t <= 2000; t += 80) {
+    const observation = tuned.push({ ...base, t_ms: t });
+    if (observation) emitted.push(observation);
+  }
+  assert.equal(tuned.debug().quality, "good", "设基线后应为 good");
+  assert.equal(emitted.filter((item) => item.event === "head_turn").length, 0, "不该再报转头");
+});
+
+test("转头消抖：单帧尖峰不触发，连续两帧才触发", () => {
+  const shifted = centeredFace();
+  shifted[1] = { x: 0.62, y: 0.55 };
+  const base = { landmarks: shifted, blendshapes: blend([["jawOpen", 0.02]]), brightness: 130 };
+  const tracker = createSignalTracker();
+  assert.equal(tracker.push({ ...base, t_ms: 0 }), null, "第一帧只记账，不发事件");
+  assert.equal(tracker.push({ ...base, t_ms: 80 })?.event, "head_turn");
+});

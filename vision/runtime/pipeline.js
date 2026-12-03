@@ -57,7 +57,7 @@ export function createPipeline(options = {}) {
           quality: snapshot.quality,
           faceRatio: snapshot.faceRatio,
           brightness: snapshot.brightness,
-          yaw: snapshot.yaw,
+          yaw: snapshot.yawSigned ?? snapshot.yaw,
           centerX: snapshot.centerX,
           gazeX: snapshot.gazeX,
           // 52 维原值：基线靠它才存在（没有 blendshape 时退化为只做画质校准）
@@ -66,6 +66,8 @@ export function createPipeline(options = {}) {
         if (calibration.done()) {
           calibrationReported = true;
           calibrationSummary = calibration.result();
+          // 个人头部偏航基线：正脸不等于 0 度
+          tracker.setYawBaseline(calibrationSummary?.baseline?.yaw?.signed ?? 0);
           options.onCalibration?.(calibrationSummary);
         }
       } else if (calibration) {

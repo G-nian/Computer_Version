@@ -157,7 +157,9 @@ export function createEmotionTracker({
    * @param {{source?:any, box?:object, gaze?:object, head?:object}} [extras]
    */
   function update(faceBlendshapes, t_ms, quality = "good", extras = {}) {
-    if (quality !== "good") return null;
+    // 只有完全不可用（没脸/没数据）才不产出；low 仍要给过程量与证据，
+    // 否则低光或轻微偏头会让页面录制与基线报告整段空白
+    if (quality === "unavailable") return null;
 
     const map = blendshapeMap(faceBlendshapes);
     const hasMap = Object.keys(map).length > 0;
@@ -167,7 +169,8 @@ export function createEmotionTracker({
     const fired = detector ? detector.update({ map, gaze: extras.gaze ?? null, head: extras.head ?? null, t_ms }) : [];
 
     const stateDue = t_ms - lastStateEmit >= stateIntervalMs;
-    const labelDue = t_ms - lastEmit >= intervalMs;
+    // 标签只在 good 质量下发（低光/偏头时不编情绪）
+    const labelDue = quality === "good" && t_ms - lastEmit >= intervalMs;
     if (!stateDue && !labelDue) return null;
 
     let sorted = null;

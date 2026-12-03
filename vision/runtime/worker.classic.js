@@ -74,6 +74,8 @@ const DEFAULT_THRESHOLDS = {
   mouthHysteresis: 0.035,
   /** 基线最多把起判点抬高多少（防止抬到永远触发不了） */
   mouthFloorMax: 0.25,
+  /** 转头连续超阈帧数（1 帧尖峰不算转头） */
+  headFramesToArm: 2,
   /** unavailable 的重复上报冷却：人脸检测抖动时不要刷屏 */
   unavailableCooldownMs: 1500,
   /** 人脸重新稳定这么久之后才允许再报一次 unavailable */
@@ -246,7 +248,7 @@ function eyeGaze(landmarks) {
  * 画面质量分级。画面很暗、脸太小或被侧过去时给 low；
  * 完全看不到脸由 tracker 走 unavailable，不在这里判。
  */
-function assessQuality({ landmarks, brightness = null, thresholds = DEFAULT_THRESHOLDS }) {
+function assessQuality({ landmarks, brightness = null, thresholds = DEFAULT_THRESHOLDS, yawOffset = 0 }) {
   const reasons = [];
   const box = faceBox(landmarks);
   if (!box) return { quality: "unavailable", reasons: ["no_landmarks"], box: null };
@@ -255,7 +257,7 @@ function assessQuality({ landmarks, brightness = null, thresholds = DEFAULT_THRE
   if (typeof brightness === "number" && brightness < thresholds.minBrightness) reasons.push("too_dark");
 
   const pose = headPose(landmarks);
-  if (pose && Math.abs(pose.yaw) > thresholds.yawOn) reasons.push("turned_away");
+  if (pose && Math.abs(pose.yaw - yawOffset) > thresholds.yawOn) reasons.push("turned_away");
 
   const low = reasons.length > 0;
   return { quality: low ? "low" : "good", reasons, box, pose };
@@ -273,6 +275,8 @@ function createSignalTracker(options = {}) {
   let mouthActive = false;
   let mouthAbove = 0;
   let headTurned = false;
+  let headAbove = 0;
+  let yawOffset = 0;
   let lastFaceMs = -Infinity;
   let faceSince = null;
   let unavailableSent = false;
@@ -288,6 +292,7 @@ function createSignalTracker(options = {}) {
     mouthActive: false,
     mouthAbove: 0,
     yaw: 0,
+    yawSigned: 0,
     headTurned: false,
     quality: "unavailable",
     reasons: ["no_face"],
@@ -339,11 +344,19 @@ function createSignalTracker(options = {}) {
     return sorted[index];
   }
 
+  /** 个人头部偏航基线：正脸不等于 0，不同人差异很大 */
+  function setYawBaseline(value) {
+    yawOffset = Number.isFinite(value) ? value : 0;
+    headTurned = false;
+    headAbove = 0;
+  }
+
   function reset() {
     smoothedMouth = 0;
     mouthActive = false;
     mouthAbove = 0;
     headTurned = false;
+    headAbove = 0;
     lastFaceMs = -Infinity;
     unavailableSent = false;
     lastEmit = { mouth_motion: -Infinity, head_turn: -Infinity, unavailable: -Infinity };
@@ -382,6 +395,7 @@ function createSignalTracker(options = {}) {
         mouthActive: false,
         mouthAbove: 0,
         yaw: 0,
+        yawSigned: 0,
         headTurned: false,
         quality: "unavailable",
         reasons: ["no_face"],
@@ -415,6 +429,7 @@ function createSignalTracker(options = {}) {
       landmarks: frame.landmarks,
       brightness: frame.brightness,
       thresholds,
+      yawOffset,
     });
     const pose = headPose(frame.landmarks);
     const gaze = eyeGaze(frame.landmarks);
@@ -436,9 +451,18 @@ function createSignalTracker(options = {}) {
     }
 
     // 头部：只在"从回正到偏开"的跨越时刻发一条
-    const yaw = pose ? Math.abs(pose.yaw) : 0;
-    if (!headTurned && yaw >= thresholds.yawOn) headTurned = true;
-    else if (headTurned && yaw <= thresholds.yawOff) headTurned = false;
+    const yaw = pose ? Math.abs(pose.yaw - yawOffset) : 0;
+    if (!headTurned) {
+      if (yaw >= thresholds.yawOn) {
+        headAbove += 1;
+        if (headAbove >= thresholds.headFramesToArm) headTurned = true;
+      } else {
+        headAbove = 0;
+      }
+    } else if (yaw <= thresholds.yawOff) {
+      headTurned = false;
+      headAbove = 0;
+    }
 
     // M4：每帧都更新调试快照（含命中的具体依据），与是否发事件无关
     lastDebug = {
@@ -449,6 +473,8 @@ function createSignalTracker(options = {}) {
       mouthActive,
       mouthAbove,
       yaw: round3(yaw),
+      // 带符号的原始偏航：个人基线要它，取绝对值会丢符号
+      yawSigned: pose ? round3(pose.yaw) : 0,
       headTurned,
       quality,
       reasons: reasons.length ? reasons : [],
@@ -533,6 +559,7 @@ function createSignalTracker(options = {}) {
   return {
     push,
     pushModelResult,
+    setYawBaseline,
     reset,
     /** M4：最近一帧的判据快照（含 reasons），供调试面板显示“为什么这么判” */
     debug,
@@ -1102,6 +1129,8 @@ function buildBaseline(faces, settings) {
   return {
     frames: goodFrames.length,
     values,
+    // 头部偏航：mean 是 |yaw| 的均值，signed 用来做个人基线偏移
+    yaw: { mean: round3(mean(faces.map((s) => Math.abs(s.yaw))) ?? 0), signed: round3(mean(faces.map((s) => s.yaw)) ?? 0) },
     // 与 features.regionStats 同口径的区域聚合，直接喂给 intensity()
     regions: regionStats(values),
   };
@@ -1295,7 +1324,9 @@ function createEmotionTracker({
    * @param {{source?:any, box?:object, gaze?:object, head?:object}} [extras]
    */
   function update(faceBlendshapes, t_ms, quality = "good", extras = {}) {
-    if (quality !== "good") return null;
+    // 只有完全不可用（没脸/没数据）才不产出；low 仍要给过程量与证据，
+    // 否则低光或轻微偏头会让页面录制与基线报告整段空白
+    if (quality === "unavailable") return null;
 
     const map = blendshapeMap(faceBlendshapes);
     const hasMap = Object.keys(map).length > 0;
@@ -1305,7 +1336,8 @@ function createEmotionTracker({
     const fired = detector ? detector.update({ map, gaze: extras.gaze ?? null, head: extras.head ?? null, t_ms }) : [];
 
     const stateDue = t_ms - lastStateEmit >= stateIntervalMs;
-    const labelDue = t_ms - lastEmit >= intervalMs;
+    // 标签只在 good 质量下发（低光/偏头时不编情绪）
+    const labelDue = quality === "good" && t_ms - lastEmit >= intervalMs;
     if (!stateDue && !labelDue) return null;
 
     let sorted = null;
@@ -1448,7 +1480,7 @@ function createPipeline(options = {}) {
           quality: snapshot.quality,
           faceRatio: snapshot.faceRatio,
           brightness: snapshot.brightness,
-          yaw: snapshot.yaw,
+          yaw: snapshot.yawSigned ?? snapshot.yaw,
           centerX: snapshot.centerX,
           gazeX: snapshot.gazeX,
           // 52 维原值：基线靠它才存在（没有 blendshape 时退化为只做画质校准）
@@ -1457,6 +1489,8 @@ function createPipeline(options = {}) {
         if (calibration.done()) {
           calibrationReported = true;
           calibrationSummary = calibration.result();
+          // 个人头部偏航基线：正脸不等于 0 度
+          tracker.setYawBaseline(calibrationSummary?.baseline?.yaw?.signed ?? 0);
           options.onCalibration?.(calibrationSummary);
         }
       } else if (calibration) {

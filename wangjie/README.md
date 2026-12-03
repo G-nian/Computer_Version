@@ -97,6 +97,8 @@ node vision/tools/build_worker.mjs
 
 | FR1 频率与调度 | 进行中 | 第 3 步：过程量 12 Hz、model_result 4 Hz 且只在变化时发；scheduler.js 提供脸/姿态/手势分时与“先丢姿态再丢手势”接口 |
 
+| 性能基线（翻转率/起止延迟） | 进行中 | 第 5 步：回放台 replay_metrics.mjs + 合成样例；demo 可录制 12 Hz 帧序列；等待 10 分钟真实录像复算 |
+
 ## 还没做完
 
 - **24 段标注对照**（W5/W7）：素材、标注流程、指标脚本都就绪，缺陈尧武集成层的

@@ -261,6 +261,29 @@ egions | 眉 / 眼 / 口鼻 / 下颌的均值与峰值 | 52 维 blendshape 聚�
   掉帧时按 DROP_ORDER = [pose, gesture] 减负（先丢姿态、再丢手势，脸永远不丢）。
   手势/姿态分析尚未接入，模块与测试已就位，接入时把 plan() 当这一帧跑不跑的依据即可。
 
+
+## 性能基线回放台（第 5 步）
+
+`vision/tools/replay_metrics.mjs` 把一份帧序列跑完整流水线，直接给出文档 §3.5 的四个判定：
+
+| 指标 | 目标 | 现状（replay-demo 合成样例） |
+| --- | --- | --- |
+| 事件起止延迟 P95 | ≤300 ms | **249 ms**（P50 166 ms） |
+| 标签翻转率 | ≤1 次 / 2 s | **0.25** |
+| 静息后强度归零 | ≤1500 ms | **83 ms** |
+| stop 之后的输出 | 0 条 | **0** |
+
+用法：
+
+```powershell
+node vision/tools/make_demo_recording.mjs          # 生成合成样例（可选）
+node vision/tools/replay_metrics.mjs --input vision/tests/fixtures/replay-demo.jsonl
+```
+
+真实录像：用 `demo.html` 的「开始录制」按 12 Hz 导出 JSONL（含 52 维原值），放进
+`vision/recordings/`（已 gitignore）即可复算，格式见 `vision/docs/recordings-format.md`。
+回放台同时支持 MediaPipe 原生的 `blendshapes` 形态，不需要改代码。
+
 ## 表情分类器（可注入）
 
 现在默认是**规则版**：MediaPipe 的 52 个 blendshape → FER+ 八类，model_version=blendshape-au-v1。

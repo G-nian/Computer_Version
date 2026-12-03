@@ -1164,6 +1164,13 @@ const EMOTION_LABEL_IDS = [
 
 const avg = (map, ...keys) => keys.reduce((sum, key) => sum + (map[key] ?? 0), 0) / keys.length;
 
+/** 52 维原值保留三位小数，避免 JSONL 录制文件过大 */
+function roundMap(map) {
+  const out = {};
+  for (const [key, value] of Object.entries(map)) out[key] = Math.round(value * 1000) / 1000;
+  return out;
+}
+
 /**
  * 单帧 blendshape → 八类概率（已归一化，按分数降序）。
  * 纯函数，方便用固定动作单元做回归测试。
@@ -1359,6 +1366,8 @@ function createEmotionTracker({
       emission_status: labels.length ? "ok" : lastEmission === "ok" ? "ok" : emission,
       // FR1 的过程量
       regions: regionStats(map),
+      // 52 维原值（FR1 要求"保留 52 维原值"）：录制回放、基线核对、答辩证据都靠它
+      values: roundMap(map),
       asym: asymmetry(map),
       intensity: intensity(map, baseline?.regions ?? baselineRegions),
       blink: blinkStats(map),

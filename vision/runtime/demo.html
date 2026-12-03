@@ -90,8 +90,13 @@
           <button data-sample="unavailable">送一条不可用样例</button>
           <button data-sample="model">送一条 model_result</button>
         </div>
+        <div class="row">
+          <button id="record">开始录制</button>
+          <span class="note" id="recordHint"></span>
+        </div>
         <p class="note">
-          不接摄像头也能点上面四个按钮验页面接线（对应交付清单里的“两类样例”）。
+          录制会把 52 维原值与过程量写成 JSONL，供离线回放算性能基线（见 vision/recordings/README.md）。
+          <br />不接摄像头也能点上面四个按钮验页面接线（对应交付清单里的“两类样例”）。
         </p>
       </div>
 
@@ -175,6 +180,8 @@
       const startBtn = document.getElementById("start");
       const stopBtn = document.getElementById("stop");
       const clearBtn = document.getElementById("clear");
+      const recordBtn = document.getElementById("record");
+      const recordHint = document.getElementById("recordHint");
       const clearHint = document.getElementById("clearHint");
       const bundleInput = document.getElementById("bundle");
       const bundleOut = document.getElementById("bundleOut");
@@ -412,6 +419,34 @@
         bundleOut.textContent = lines.join("\n");
       });
 
+            // ---- 录制：把 12 Hz 过程量写成 JSONL，供离线回放 ----
+      let recording = null;
+
+      function downloadRecording() {
+        const lines = recording.map((item) => JSON.stringify(item));
+        lines.push(JSON.stringify({ type: "stop" }));
+        const blob = new Blob([lines.join("\n") + "\n"], { type: "application/x-ndjson" });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = "vision-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".jsonl";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      }
+
+      recordBtn.addEventListener("click", () => {
+        if (!recording) {
+          recording = [];
+          recordBtn.textContent = "停止并下载";
+          recordHint.textContent = "录制中（打开摄像头后按 12 Hz 记录）";
+          return;
+        }
+        downloadRecording();
+        const count = recording.length;
+        recording = null;
+        recordBtn.textContent = "开始录制";
+        recordHint.textContent = "已导出 " + count + " 帧";
+      });
+
       startBtn.addEventListener("click", async () => {
         startBtn.disabled = true;
         const useWorker = modeEl.value === "worker";
@@ -468,6 +503,13 @@
                 ` · 建议首轮${result.guidance?.engageFromFirstTurn ? "启用" : "不启用"}视觉`;
             },
             onEmotion: (state) => {
+              if (recording) recording.push({
+                t_ms: state.t_ms,
+                quality: state.quality ?? "good",
+                values: state.values,
+                gaze: state.gaze,
+                head: state.head,
+              });
               // 12 Hz 的过程量：现场就能看到“动作 → 效价/强度”，但**不显示分数给用户**
               // （演示版这里是给答辩用的证据面板；麻瓜版不会渲染这些数字）
               if (!state || !state.affect) return;

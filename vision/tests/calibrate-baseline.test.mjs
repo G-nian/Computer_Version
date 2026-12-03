@@ -113,3 +113,33 @@ test("pipeline：校准产出基线，条件漂移后自动重采并回调", () 
   // 低光下 verdict 至少不能是 good（low 或 unavailable 都算合理判定）
   assert.notEqual(reports[1].verdict, "good", "低光条件下不应判 good");
 });
+
+test("偏航基线不依赖好帧：全 low 也能建立，打破 low→无基线→一直偏头 的死锁", () => {
+  const calibration = createCalibration({ durationMs: 200, minFrames: 3 });
+  for (let t = 0; t <= 300; t += 60) {
+    calibration.add(faceFrame(t, { quality: "low", yaw: 0.5 }));
+  }
+  const result = calibration.result();
+  assert.equal(result.baseline, null, "没有 good 帧时 52 维基线仍为空");
+  assert.ok(result.yawBaseline, "但偏航基线必须有");
+  assert.ok(Math.abs(result.yawBaseline.signed - 0.5) < 0.01, JSON.stringify(result.yawBaseline));
+});
+
+test("pipeline：偏头的人校准后质量回到 good，且不刷转头事件", () => {
+  const pipeline = createPipeline({ calibrateMs: 200, driftFrames: 999 });
+  const landmarks = Array.from({ length: 478 }, (_, i) => ({ x: i % 2 ? 0.45 : 0.62, y: i % 3 ? 0.42 : 0.8 }));
+  const blend = (pairs) => [{ categories: pairs.map(([categoryName, score]) => ({ categoryName, score })) }];
+  const events = [];
+  for (let t = 0; t <= 3000; t += 60) {
+    const observation = pipeline.feed({
+      t_ms: t,
+      landmarks,
+      blendshapes: blend([["jawOpen", 0.02], ["browInnerUp", 0.05]]),
+      brightness: 130,
+    });
+    if (observation) events.push(observation);
+  }
+  assert.equal(pipeline.debug().quality, "good", "校准后应判 good");
+  const turns = events.filter((item) => item.event === "head_turn");
+  assert.ok(turns.length <= 1, `不应刷转头事件，实际 ${turns.length} 条`);
+});

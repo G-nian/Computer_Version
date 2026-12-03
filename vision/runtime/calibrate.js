@@ -124,6 +124,12 @@ export function summarize(samples, options = {}) {
 
   // 52 维个人基线：只在"好帧"上取中位数（中位数抗单帧抖动与偶发怪表情）
   const baseline = buildBaseline(faces, settings);
+  // 头部偏航基线：只看"有脸"的帧，不看质量——否则质量被判 low 时永远采不到 good 帧，
+  // 基线就永远建立不起来（实测会死锁：偏头→low→没有基线→一直偏头）
+  const yawBaseline = {
+    mean: round3(mean(faces.map((sample) => Math.abs(sample.yaw))) ?? 0),
+    signed: round3(mean(faces.map((sample) => sample.yaw)) ?? 0),
+  };
 
   /** 给页面的动作建议（角色初始注视与构图） */
   const guidance = {
@@ -153,6 +159,8 @@ export function summarize(samples, options = {}) {
     guidance,
     /** 52 维个人基线（供 intensity 使用）；没有 blendshape 时为 null */
     baseline,
+    /** 偏航基线：只要看到脸就有，用来消除"天生偏头" */
+    yawBaseline,
     advice:
       verdict === "good"
         ? "画面可用，可从首轮起让视觉参与话轮判定。"

@@ -341,3 +341,16 @@ test("转头消抖：单帧尖峰不触发，连续两帧才触发", () => {
   assert.equal(tracker.push({ ...base, t_ms: 0 }), null, "第一帧只记账，不发事件");
   assert.equal(tracker.push({ ...base, t_ms: 80 })?.event, "head_turn");
 });
+
+test("转头：一直偏着头也只在跨越时发一条，不再按冷却刷屏", () => {
+  const shifted = centeredFace();
+  shifted[1] = { x: 0.62, y: 0.55 };
+  const base = { landmarks: shifted, blendshapes: blend([["jawOpen", 0.02]]), brightness: 130 };
+  const tracker = createSignalTracker();
+  const emitted = [];
+  for (let t = 0; t <= 3000; t += 80) {
+    const observation = tracker.push({ ...base, t_ms: t });
+    if (observation && observation.event === "head_turn") emitted.push(observation);
+  }
+  assert.equal(emitted.length, 1, `持续偏头 3 秒应只发 1 条，实际 ${emitted.length} 条`);
+});

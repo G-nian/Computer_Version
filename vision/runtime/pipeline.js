@@ -67,7 +67,11 @@ export function createPipeline(options = {}) {
           calibrationReported = true;
           calibrationSummary = calibration.result();
           // 个人头部偏航基线：正脸不等于 0 度
-          tracker.setYawBaseline(calibrationSummary?.baseline?.yaw?.signed ?? 0);
+          tracker.setYawBaseline(
+            calibrationSummary?.yawBaseline?.signed ??
+            calibrationSummary?.baseline?.yaw?.signed ??
+            0
+          );
           options.onCalibration?.(calibrationSummary);
         }
       } else if (calibration) {
@@ -99,6 +103,11 @@ export function createPipeline(options = {}) {
     /** 当前的 52 维基线（可能为 null） */
     get baseline() {
       return calibrationSummary?.baseline ?? null;
+    },
+
+    /** 偏航基线（只要校准期间看到过脸就有） */
+    get yawBaseline() {
+      return calibrationSummary?.yawBaseline ?? null;
     },
 
     /** 最近一帧的判据快照 */

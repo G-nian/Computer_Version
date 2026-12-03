@@ -274,6 +274,8 @@ export function createSignalTracker(options = {}) {
   let mouthAbove = 0;
   let headTurned = false;
   let headAbove = 0;
+  // 这一轮转头是否已经发过事件：一直偏着头不能按冷却反复发
+  let headEmitted = false;
   let yawOffset = 0;
   let lastFaceMs = -Infinity;
   let faceSince = null;
@@ -347,6 +349,7 @@ export function createSignalTracker(options = {}) {
     yawOffset = Number.isFinite(value) ? value : 0;
     headTurned = false;
     headAbove = 0;
+    headEmitted = false;
   }
 
   function reset() {
@@ -460,6 +463,7 @@ export function createSignalTracker(options = {}) {
     } else if (yaw <= thresholds.yawOff) {
       headTurned = false;
       headAbove = 0;
+      headEmitted = false;
     }
 
     // M4：每帧都更新调试快照（含命中的具体依据），与是否发事件无关
@@ -504,7 +508,8 @@ export function createSignalTracker(options = {}) {
       };
     }
 
-    if (headTurned && t - lastEmit.head_turn >= thresholds.cooldownMs) {
+    if (headTurned && !headEmitted) {
+      headEmitted = true;
       lastEmit.head_turn = t;
       return {
         t_ms: t,

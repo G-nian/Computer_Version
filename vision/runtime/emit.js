@@ -10,6 +10,12 @@
 export const VISION_EVENTS = new Set(["mouth_motion", "head_turn", "model_result", "unavailable"]);
 export const QUALITIES = new Set(["good", "low", "unavailable"]);
 
+/**
+ * 契约 v2 的事件集合（提案见 vision/docs/contract-v2-proposal.md）。
+ * 默认**不启用**：服务端未升版前发 affect_state 会被丢弃。
+ */
+export const VISION_EVENTS_V2 = new Set([...VISION_EVENTS, "affect_state"]);
+
 /** 会话内单调递增的序号；重连时由调用方保留实例继续计数。 */
 export function createSeqCounter(start = 0) {
   let seq = start;
@@ -64,7 +70,7 @@ export const EXTENDED_KEYS = [
  * 与 tools/replay_contract.py 的校验规则保持一致，提前在浏览器里报错，
  * 免得把不合规的帧发到服务端才被拒。
  */
-export function assertVisionFrame(frame) {
+export function assertVisionFrame(frame, { allowedEvents = VISION_EVENTS } = {}) {
   const fail = (msg) => {
     throw new Error(`vision.event 不合规: ${msg}`);
   };
@@ -73,7 +79,7 @@ export function assertVisionFrame(frame) {
   if (typeof frame.session_id !== "string" || frame.session_id.length === 0) fail("session_id 不能为空");
   if (!Number.isInteger(frame.seq) || frame.seq < 0) fail("seq 必须是非负整数");
   if (!Number.isInteger(frame.t_ms) || frame.t_ms < 0) fail("t_ms 必须是非负整数");
-  if (!VISION_EVENTS.has(frame.event)) fail(`event 不在枚举内: ${frame.event}`);
+  if (!allowedEvents.has(frame.event)) fail(`event 不在枚举内: ${frame.event}`);
   if (!QUALITIES.has(frame.quality)) fail(`quality 不在枚举内: ${frame.quality}`);
   if (!Number.isFinite(frame.confidence) || frame.confidence < 0 || frame.confidence > 1) fail("confidence 必须在 0..1");
   if (frame.classification_status !== undefined &&
@@ -117,7 +123,54 @@ export function assertVisionFrame(frame) {
     }
     if (frame.events !== undefined && !Array.isArray(frame.events)) fail("events 必须是数组");
   }
+  if (frame.event === "affect_state") {
+    // 契约 v2：过程量的独立事件（12–15 Hz），见 vision/docs/contract-v2-proposal.md
+    if (frame.quality === "unavailable") fail("affect_state 不应在 unavailable 质量下发送");
+    const affect = frame.affect;
+    if (!affect || typeof affect !== "object") fail("affect_state 必须带 affect");
+    if (!Number.isFinite(affect.valence) || affect.valence < -1 || affect.valence > 1) {
+      fail("affect.valence 必须在 -1..1");
+    }
+    if (!Number.isFinite(affect.arousal) || affect.arousal < 0 || affect.arousal > 1) {
+      fail("affect.arousal 必须在 0..1");
+    }
+    if (!Number.isFinite(affect.confidence) || affect.confidence < 0 || affect.confidence > 1) {
+      fail("affect.confidence 必须在 0..1");
+    }
+    if (typeof affect.source !== "string" || !affect.source) fail("affect 必须带 source");
+    if (frame.events !== undefined && !Array.isArray(frame.events)) fail("events 必须是数组");
+  }
   return frame;
+}
+
+/**
+ * 由 tracker 的过程量构造 `affect_state` 帧（契约 v2）。
+ * 默认不启用；服务端升版后由调用方在 contractVersion=2 时使用。
+ */
+export function toAffectStateFrame(state, context) {
+  const affect = state?.affect;
+  if (!affect) throw new Error("toAffectStateFrame: 需要带 affect 的过程量");
+  const frame = {
+    v: context.v ?? 1,
+    type: "vision.event",
+    session_id: context.sessionId,
+    seq: context.seq,
+    t_ms: Math.round(state.t_ms),
+    event: "affect_state",
+    quality: state.quality ?? "good",
+    confidence: affect.confidence,
+    affect: {
+      valence: affect.valence,
+      arousal: affect.arousal,
+      confidence: affect.confidence,
+      source: affect.source,
+    },
+  };
+  for (const key of EXTENDED_KEYS) {
+    if (state[key] !== undefined) frame[key] = state[key];
+  }
+  if (state.baseline_frames !== undefined) frame.baseline_frames = state.baseline_frames;
+  return assertVisionFrame(frame, { allowedEvents: VISION_EVENTS_V2 });
 }
 
 /** 重连时把 seq 从服务端回执或本地持久化里恢复出来。 */

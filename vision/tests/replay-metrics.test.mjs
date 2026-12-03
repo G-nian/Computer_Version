@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { computeMetrics } from "../tools/replay_metrics.mjs";
+import { computeMetrics, metricsToMarkdown, summarizeStates } from "../runtime/metrics.js";
 
 const REST = { jawOpen: 0.03, browInnerUp: 0.04, mouthSmileLeft: 0.02, mouthSmileRight: 0.02, eyeBlinkLeft: 0.02, eyeBlinkRight: 0.02 };
 
@@ -52,4 +52,24 @@ test("回放台：没有帧时不炸，pass 为 null", () => {
   assert.equal(metrics.durationMs, 0);
   assert.equal(metrics.pass.latency, null);
   assert.equal(metrics.pass.flips, null);
+});
+
+test("summarizeStates：页面记录的过程量也能直接出报告", () => {
+  const states = [];
+  for (let t = 0; t <= 4000; t += 80) {
+    const smiling = t >= 1600 && t < 2400;
+    states.push({
+      t_ms: t,
+      labels: smiling ? [{ label_id: "happiness", score: 0.8 }] : [],
+      events: t === 1600 ? [{ kind: "smile_onset", state: "start", start_ms: 1500, peak_value: 0.85, end_ms: null }] : [],
+      intensity: { overall: smiling ? 0.4 : 0, perRegion: {} },
+    });
+  }
+  const metrics = summarizeStates(states);
+  assert.equal(metrics.events.byKind["smile_onset:start"], 1);
+  assert.equal(metrics.pass.latency, true, "P95=" + metrics.events.latencyP95Ms);
+  assert.ok(metrics.pass.zero, "静息应归零");
+  const md = metricsToMarkdown(metrics, "测试报告");
+  assert.match(md, /测试报告/);
+  assert.match(md, /事件起止延迟 P95/);
 });

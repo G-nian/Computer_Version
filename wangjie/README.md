@@ -99,6 +99,8 @@ node vision/tools/build_worker.mjs
 
 | 性能基线（翻转率/起止延迟） | 进行中 | 第 5 步：回放台 replay_metrics.mjs + 合成样例；demo 可录制 12 Hz 帧序列；等待 10 分钟真实录像复算 |
 
+| 基线报告进页面 | 完成 | 开摄像头即记录、关摄像头后可一键生成/下载 Markdown 报告；页面只留 `window.visionDemo` 一个对外接口 |
+
 ## 还没做完
 
 - **24 段标注对照**（W5/W7）：素材、标注流程、指标脚本都就绪，缺陈尧武集成层的

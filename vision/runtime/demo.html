@@ -91,8 +91,9 @@
           <button data-sample="model">送一条 model_result</button>
         </div>
         <div class="row">
-          <button id="record">开始录制</button>
-          <span class="note" id="recordHint"></span>
+          <button id="report" disabled>生成基线报告</button>
+          <button id="downloadReport" disabled>下载 .md</button>
+          <span class="note" id="reportHint">打开摄像头即开始记录，关闭后可生成报告</span>
         </div>
         <p class="note">
           录制会把 52 维原值与过程量写成 JSONL，供离线回放算性能基线（见 vision/recordings/README.md）。
@@ -133,6 +134,11 @@
         </div>
 
         <div class="panel">
+          <h2>基线报告（本次会话）</h2>
+          <div class="kv" id="reportOut">（关闭摄像头后点「生成基线报告」）</div>
+        </div>
+
+        <div class="panel">
           <h2>加载阶段</h2>
           <div class="kv" id="stages">（还没有阶段记录）</div>
         </div>
@@ -163,6 +169,7 @@
       import { startVision } from "./index.js";
       import { createSeqCounter, toVisionFrame } from "./emit.js";
       import { describeBundle } from "./emotion-model.js";
+      import { metricsToMarkdown, summarizeStates } from "./metrics.js";
 
       const video = document.getElementById("cam");
       const preview = document.getElementById("preview");
@@ -180,8 +187,10 @@
       const startBtn = document.getElementById("start");
       const stopBtn = document.getElementById("stop");
       const clearBtn = document.getElementById("clear");
-      const recordBtn = document.getElementById("record");
-      const recordHint = document.getElementById("recordHint");
+      const reportBtn = document.getElementById("report");
+      const downloadReportBtn = document.getElementById("downloadReport");
+      const reportHint = document.getElementById("reportHint");
+      const reportOut = document.getElementById("reportOut");
       const clearHint = document.getElementById("clearHint");
       const bundleInput = document.getElementById("bundle");
       const bundleOut = document.getElementById("bundleOut");
@@ -333,6 +342,11 @@
         statsEl.textContent = "";
         debugEl.textContent = "（还没收到帧）";
         stateEl.textContent = "（等 1.5 s 校准后的过程量输出）";
+        lastSession = null;
+        lastReportMarkdown = "";
+        reportOut.textContent = "（关闭摄像头后点「生成基线报告」）";
+        reportBtn.disabled = true;
+        downloadReportBtn.disabled = true;
         calibrationEl.textContent = "（尚未完成校准）";
         stages.length = 0;
         renderStages();
@@ -419,33 +433,47 @@
         bundleOut.textContent = lines.join("\n");
       });
 
-            // ---- 录制：把 12 Hz 过程量写成 JSONL，供离线回放 ----
-      let recording = null;
+            // ---- 基线报告：打开摄像头即记录，关闭后一键生成 ----
+      let sessionStates = null;
+      let lastSession = null;
+      let lastReportMarkdown = "";
+      const stateListeners = [];
 
-      function downloadRecording() {
-        const lines = recording.map((item) => JSON.stringify(item));
-        lines.push(JSON.stringify({ type: "stop" }));
-        const blob = new Blob([lines.join("\n") + "\n"], { type: "application/x-ndjson" });
-        const link = document.createElement("a");
-        link.href = URL.createObjectURL(blob);
-        link.download = "vision-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".jsonl";
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-      }
-
-      recordBtn.addEventListener("click", () => {
-        if (!recording) {
-          recording = [];
-          recordBtn.textContent = "停止并下载";
-          recordHint.textContent = "录制中（打开摄像头后按 12 Hz 记录）";
+      reportBtn.addEventListener("click", () => {
+        if (!lastSession || lastSession.length === 0) {
+          reportHint.textContent = "这次会话没有记录到过程量";
           return;
         }
-        downloadRecording();
-        const count = recording.length;
-        recording = null;
-        recordBtn.textContent = "开始录制";
-        recordHint.textContent = "已导出 " + count + " 帧";
+        const metrics = summarizeStates(lastSession);
+        lastReportMarkdown = metricsToMarkdown(metrics, "视觉性能基线（本次会话）");
+        reportOut.textContent = lastReportMarkdown;
+        downloadReportBtn.disabled = false;
+        reportHint.textContent = `已按 ${lastSession.length} 条过程量生成报告`;
       });
+
+      downloadReportBtn.addEventListener("click", () => {
+        if (!lastReportMarkdown) return;
+        const blob = new Blob([lastReportMarkdown + "\n"], { type: "text/markdown" });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = "vision-baseline-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".md";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      });
+
+      // 唯一对外接口：别人的模块（手势/姿态/新模型）从这里接
+      window.visionDemo = {
+        get states() { return lastSession ?? sessionStates ?? []; },
+        get recording() { return sessionStates; },
+        report: () => (lastSession ? summarizeStates(lastSession) : null),
+        subscribe(handler) {
+          stateListeners.push(handler);
+          return () => {
+            const index = stateListeners.indexOf(handler);
+            if (index >= 0) stateListeners.splice(index, 1);
+          };
+        },
+      };
 
       startBtn.addEventListener("click", async () => {
         startBtn.disabled = true;
@@ -469,6 +497,12 @@
           await listDevices();
           if (deviceId) deviceEl.value = deviceId;
 
+          sessionStates = [];
+          lastSession = null;
+          lastReportMarkdown = "";
+          reportBtn.disabled = true;
+          downloadReportBtn.disabled = true;
+          reportOut.textContent = "（录制中，关闭摄像头后可生成）";
           const onObservation = (observation) => {
             paint(observation);
             statusEl.textContent = `运行中 · 最新 ${observation.event}/${observation.quality}`;
@@ -503,13 +537,9 @@
                 ` · 建议首轮${result.guidance?.engageFromFirstTurn ? "启用" : "不启用"}视觉`;
             },
             onEmotion: (state) => {
-              if (recording) recording.push({
-                t_ms: state.t_ms,
-                quality: state.quality ?? "good",
-                values: state.values,
-                gaze: state.gaze,
-                head: state.head,
-              });
+              // 打开摄像头期间持续记录，关闭后用于生成基线报告
+              if (sessionStates) sessionStates.push({ ...state, quality: stream ? "good" : "unavailable" });
+              for (const listener of stateListeners) listener(state);
               // 12 Hz 的过程量：现场就能看到“动作 → 效价/强度”，但**不显示分数给用户**
               // （演示版这里是给答辩用的证据面板；麻瓜版不会渲染这些数字）
               if (!state || !state.affect) return;
@@ -580,6 +610,9 @@
         stopBtn.disabled = true;
         modeEl.disabled = false;
         delegateEl.disabled = false;
+        lastSession = sessionStates;
+        reportBtn.disabled = !sessionStates || sessionStates.length === 0;
+        reportHint.textContent = `已记录 ${sessionStates?.length ?? 0} 条过程量，可生成基线报告`;
         statusEl.textContent = "已关闭摄像头（应只上报一次 unavailable，且不影响文字入口）";
         syncClearButton();
       });

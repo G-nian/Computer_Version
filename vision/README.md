@@ -284,6 +284,35 @@ node vision/tools/replay_metrics.mjs --input vision/tests/fixtures/replay-demo.j
 `vision/recordings/`（已 gitignore）即可复算，格式见 `vision/docs/recordings-format.md`。
 回放台同时支持 MediaPipe 原生的 `blendshapes` 形态，不需要改代码。
 
+
+### 页面内直接出基线报告（第 6 步）
+
+`demo.html` 把回放台搬进了页面，不需要命令行：
+
+1. 点「打开摄像头」——页面**自动开始记录**（12 Hz 过程量，含 52 维原值）；
+2. 点「关闭摄像头」——记录冻结，「生成基线报告」按钮亮起；
+3. 点「生成基线报告」——右侧「基线报告（本次会话）」出现四行判定表；
+4. 点「下载 .md」——得到可直接贴进文档/答辩的 Markdown。
+
+报告口径与命令行完全一致（共用 `vision/runtime/metrics.js`），四项分别是：
+事件起止延迟 P95、标签翻转率、静息归零、stop 之后的输出。
+
+### 唯一对外接口（给别人的模块）
+
+页面只留了一个入口，其他模块（手势、姿态、新模型）都从这里接，不再新增挂点：
+
+```js
+window.visionDemo = {
+  states,                    // 最近一次会话的过程量（已结束后是冻结的）
+  recording,                 // 当前正在记录的数组（摄像头开着时）
+  report(),                  // 直接拿指标对象（未结束时返回 null）
+  subscribe(handler),        // 订阅 12 Hz 过程量，返回取消函数
+};
+```
+
+示例：接一个手势模块时，在 `subscribe` 里读 `state.regions` / `state.values`，
+把新手势作为 `events` 追加即可，不需要改 `emotion.js`。
+
 ## 表情分类器（可注入）
 
 现在默认是**规则版**：MediaPipe 的 52 个 blendshape → FER+ 八类，model_version=blendshape-au-v1。

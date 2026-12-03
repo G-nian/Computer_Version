@@ -20,28 +20,109 @@ import queue
 import threading
 from pathlib import Path
 from time import monotonic
-from typing import Callable, Iterator
+from typing import Callable, Iterator, NamedTuple, Sequence
 
 STATE = Path.home() / ".cache" / "voice-cloud" / "voices.json"
 
 SAMPLE_RATE = 24000  # 下行统一 24 kHz，浏览器按这个数解码
 
-# 语调 → 指令。合同要求的四种在前，后面四种是给"音调更丰富"加的扩展。
+# 试听后觉得整体偏慢：在不改用户偏好（speech_rate_factor 的 0.85/1.0/1.15）
+# 的前提下统一提一点。只乘在发往服务端的那一次，偏好本身的语义不变。
+BASE_SPEECH_RATE = 1.05
+
+
+def _effective_rate(rate: float) -> float:
+    """把用户偏好 × 基线倍率，并夹在 CosyVoice 合法的 0.5–2.0 内。"""
+    return max(0.5, min(2.0, rate * BASE_SPEECH_RATE))
+
+# 语调 → 指令。前四个是对话合同（conversation/service.py）唯一允许的取值，
+# 后四个是给试听/离线成品用的扩展，模型不会产出它们。
 #
 # 2026-11-29：去掉“气声多一点”“几乎耳语”这类指令。实测它们会让复刻音色的
 # 辅音变糊（用户反馈“吐字极度不清晰”），情绪也没更真。现在统一要求
 # “吐字清楚、不要气声、不要拖长音”，情绪只靠语气和速度表达。
+# 2026-12-01：试听对照后把「情感强度」写进语调本身。云端的 v3.5 没有独立
+# emotion 参数，情感只能靠 instruction；实测「带一点心疼」这类弱措辞几乎不动
+# 基频（3.29→3.40 半音），而「情感强度 8/10：难过、心疼、克制」能听出差别。
+# 强度按场景分档：check_in 8、gentle 6、practice 5，避免所有话都一个情绪。
+# 官方建议 instruction ≤100 字符（汉字按 2 计）；这里和情景拼起来约 60 字，
+# 本机 SDK 实测可过，但不要再往里堆长句。
 STYLE_PROMPT = {
     # 用户试听后选的方向：保留清楚吐字，同时给足语气起伏（不要播报腔）。
-    "neutral": "自然口语，像真人聊天，语气有轻重缓急和情绪起伏，不要播报腔",
-    "gentle": "温和自然，像面对面轻声安慰，吐字清楚；语气有起伏，带一点心疼，不要气声、不要播报腔",
-    "practice": "像陪练，语气自然、有鼓励，吐字清楚；节奏稍快，有轻重起伏，不要播报腔",
-    "check_in": "带着关心和一点心疼，声音放低但每个字都清楚；语气有起伏，像真的在担心他，不要耳语、不要气声",
+    "neutral": "自然口语，像真人聊天，语调有起伏，重点词往上带，不要播报腔",
+    "gentle": "情感 6/10：温和、耐心，带一点心疼；语调有起伏，重点词往上带；吐字清楚，不要气声",
+    "practice": "情感 5/10：耐心、鼓励，带一点期待；语调有起伏，重点词往上带；吐字清楚",
+    "check_in": "情感 8/10：先心疼、担心，再稳下来；语调有起伏，重点词往上带；吐字清楚，不要气声",
     "light": "语气轻快自然，带一点笑意，吐字清楚；有轻重起伏，不要播报腔",
     "steady": "声音稳、自然，不急不拖，吐字清楚；语气有起伏，不要播报腔",
     "soft": "轻一点说，但每个字都清楚；语气柔和有起伏，不要气声",
     "warm": "温暖自然，带一点笑意，吐字清楚；语气有起伏，不要播报腔",
 }
+
+# 情景指令：同一个 voice_style 在不同场合该怎么说。合同层只有四种语调，
+# 单靠它做不出“安慰崩溃”和“日常闲聊”的区别，所以在这一层补情景。
+# 每一项只用来说明「怎么开口、节奏和重音放哪」，不重复 STYLE_PROMPT 的音色要求。
+SCENE_PROMPT = {
+    "chat": "像平时聊天，句子之间留出自然的换气",
+    # 不写“放慢语速”：上一轮实测这类词会把 7.4 s 的台词拖到 8.6 s（+13%），
+    # 节奏交给 delivery_plan 的句间停顿，指令里只说说法方式。
+    "soothe": "一句一句说，句尾收住，不急着给建议",
+    "explain": "把信息分小段说清楚，重点词放慢一点，不要一口气念完",
+    "encourage": "语气往上带一点，重点落在“可以”“试试”这类词上",
+    "care": "声音放低但不虚，先确认对方的感受，再往下说",
+    "celebrate": "跟着一起高兴，尾音自然上扬，但别喊",
+    "boundary": "语气平和而确定，说“不”的时候不拖、不解释过多",
+    "safety": "放慢、加重关键词，每一句都完整说完，不留半句",
+    "settle": "先停半拍再开口，帮对方把情绪落到一句话上",
+    "recap": "条理清楚，一条一条说，句与句之间停一下",
+    "invite": "句尾留一点余地，像在等对方接话",
+    "closing": "收束得干净，最后一句放稳，不要突然断掉",
+}
+
+# 四种合同语调的推荐情景。只是给显式调用方的便利表，_instruction 不会再自动追加
+# （语调已带情感强度，自动叠加会超出官方 100 计数字符上限）。
+STYLE_SCENE = {
+    "neutral": "chat",
+    "gentle": "soothe",
+    "practice": "encourage",
+    "check_in": "care",
+}
+
+
+class Delivery(NamedTuple):
+    """一句话的发音参数：附加指令、句前停顿。语速不在这里改。"""
+
+    extra: str
+    pause_ms: int
+
+
+def delivery_plan(texts: Sequence[str]) -> tuple[Delivery, ...]:
+    """按句子位置给出逐句参数。
+
+    为什么按位置而不是按内容：合同层只交给我们「整轮的语气 + 语速」，
+    再往下拆内容容易猜错。位置是稳定信号——第一句决定这一轮怎么开口，
+    最后一句决定怎么收尾。中间句不加戏，避免每句都在变调。
+
+    用户偏好只有一个来源（conversation.speech_rate_factor）：这里不再按句乘系数，
+    否则“用户说了慢一点”会被悄悄放大成两级减速。全局限速基线
+    ``BASE_SPEECH_RATE`` 在 ``synthesize`` 发往服务端前统一乘一次。
+    停顿靠补静音实现，见 app/media.py 的 stream_sentence。
+    """
+    total = len(texts)
+    plan = []
+    for index in range(total):
+        if total == 1:
+            extra = ""
+        elif index == 0:
+            # 位置提示也要短：官方 instruction 只有 100 计数字符，
+            # 长句会把整条提示挤掉（_instruction 会退回不带提示的版本）。
+            extra = "开口自然，别起太急"
+        elif index == total - 1:
+            extra = "收尾稳，不拖长音"
+        else:
+            extra = ""
+        plan.append(Delivery(extra, 0 if index == 0 else 120))
+    return tuple(plan)
 
 
 def load_creds(csv_path: str | Path | None = None) -> tuple[str, str]:
@@ -94,11 +175,42 @@ def voices() -> tuple[dict[str, str], ...]:
     return tuple(catalog)
 
 
-def _instruction(voice_style: str, extra: str = "") -> str:
-    bit = STYLE_PROMPT.get(voice_style, "")
-    if extra:
-        bit = f"{bit}，{extra}" if bit else extra
-    return bit
+def _counted(text: str) -> int:
+    """官方 instruction 限额口径：汉字按 2 计，标点/字母/数字按 1 计，上限 100。
+
+    服务端超限会回 ``[tts:]Engine return error code: 428``；legacy SDK 的
+    docstring 写 128，与官方 100 冲突，这里按更严格的 100 算。
+    """
+    return sum(2 if "一" <= ch <= "鿿" else 1 for ch in text)
+
+
+def _instruction(voice_style: str, extra: str = "", scene: str | None = None) -> str:
+    """语调 + 情景 + 位置提示拼成一条指令，并压在 100 计数字符内。
+
+    情景只在调用方显式传 ``scene`` 时加入。默认不再追加 ``STYLE_SCENE``：
+    四种合同语调本身已经带情感强度，再叠情景会把指令推到官方上限之外，
+    而用户试听选中的版本（强度句单独使用）本来就没有情景这一层。
+
+    未知的 voice_style 不报错：直播/离线脚本可能传旧名字，退到情景措辞即可；
+    合同层的四种风格仍然由 conversation 那边的白名单把关。
+    """
+    style = STYLE_PROMPT.get(voice_style, "")
+    scene_bit = SCENE_PROMPT.get(scene, "") if scene else ""
+    # 优先级：完整 > 语调+位置 > 语调+情景 > 仅语调。保证永远不超过 100。
+    candidates = [
+        tuple(bit for bit in (style, scene_bit, extra) if bit),
+        tuple(bit for bit in (style, extra) if bit),
+        tuple(bit for bit in (style, scene_bit) if bit),
+        (style,) if style else (),
+        (scene_bit,) if scene_bit else (),
+    ]
+    for bits in candidates:
+        if not bits:
+            continue
+        text = "；".join(bits)
+        if _counted(text) <= 100:
+            return text
+    return ""
 
 
 def synthesize(
@@ -110,6 +222,7 @@ def synthesize(
     model: str = "cosyvoice-v3.5-plus",
     creds: str | Path | None = None,
     extra: str = "",
+    scene: str | None = None,
     speech_rate: float = 1.0,
     timeout_s: float = 20.0,
     first_packet_timeout_s: float = 3.0,
@@ -150,13 +263,14 @@ def synthesize(
             pass
 
     kw = dict(format=AudioFormat.PCM_24000HZ_MONO_16BIT, callback=_Cb())
-    prompt = _instruction(voice_style, extra)
+    prompt = _instruction(voice_style, extra, scene)
     if prompt:
         kw["instruction"] = prompt
-    if abs(speech_rate - 1.0) > 1e-3:
+    effective_rate = _effective_rate(speech_rate)
+    if abs(effective_rate - 1.0) > 1e-3:
         # 0.5–2.0 是 CosyVoice 的合法区间；变速在服务端做，音高不变，
         # 比在浏览器里改 playbackRate 好（后者会把音色一起拖低）。
-        kw["speech_rate"] = max(0.5, min(2.0, speech_rate))
+        kw["speech_rate"] = effective_rate
     synth = SpeechSynthesizer(model=model, voice=voice or voice_id(),
                               url=f"wss://{host}/api-ws/v1/inference", **kw)
 

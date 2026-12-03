@@ -285,7 +285,7 @@ def test_voice_interrupt_and_text_fallback(app, origin, media):
     )
     called = []
 
-    def synthesize(text, style, cancelled, *, speech_rate, voice=None):
+    def synthesize(text, style, cancelled, *, speech_rate, voice=None, extra=""):
         called.append((text, style, speech_rate))
         if text != "你好。":
             raise TimeoutError()
@@ -338,7 +338,7 @@ def test_voice_selection(app, origin, media):
     media.cloud_voices = {"B": "cloud-B", "13": "cloud-13"}
     heard = []
 
-    def synthesize(text, style, cancelled, *, speech_rate, voice=None):
+    def synthesize(text, style, cancelled, *, speech_rate, voice=None, extra=""):
         heard.append(voice)
         yield b"\x01\x00", 24000
 

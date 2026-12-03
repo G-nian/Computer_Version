@@ -16,6 +16,9 @@ docs/weekend-wire.md 起名，换 WebSocket 时业务逻辑不用动。
     # 真识别 + 成品配音（不需要凭据）
     .venv-asr/bin/python -m voice.live_server
 
+    # 真识别 + 实验室 IndexTTS-2.5（服务在 8430，地址可用 PSYCHE_TTS_URL 覆盖）
+    .venv-asr/bin/python -m voice.live_server --tts lab
+
     # 真识别 + 云端合成
     .venv-asr/bin/python -m voice.live_server --creds ~/Desktop/xxx-apiKey-xxx.csv
 
@@ -40,7 +43,7 @@ PKG = HERE.parent                           # wanghao
 ROOT = PKG.parent                           # 仓库根：静态服务从这里起，页面地址才能是 /wanghao/...
 ASSETS = PKG / "assets" / "voice" / "final"
 CREDS: str | None = None
-TTS_MODE = "clips"      # clips | cloud
+TTS_MODE = "clips"      # clips | cloud | lab
 SESSIONS: dict[str, "Session"] = {}
 
 # 演示用的回复池：真实系统里这句话由对话模块给，这里按关键词挑一句，
@@ -83,15 +86,19 @@ def pick_reply(text: str) -> str:
     return FALLBACK
 
 
-VOICE_NAMES = {"B": "红红", "01": "小卡", "13": "小U"}
-CLOUD_PREFIX = {"B": "p35B", "01": "p351", "13": "v35p13"}  # 云端复刻音色在 voices.json 里的键
+def _voice_names() -> dict[str, str]:
+    """人设 id → 展示名。唯一来源是 tts.VOICES，演示页不再各存一份。"""
+    from voice import tts
+
+    return {key: label for key, (label, _) in tts.VOICES.items()}
 
 
 def _cloud_voice_id(name: str) -> str:
     from voice import tts
 
+    key = tts.VOICES.get(name, (None, name))[1]
     try:
-        return tts.voice_id(CLOUD_PREFIX.get(name, name))
+        return tts.voice_id(key)
     except KeyError:
         return name
 
@@ -259,7 +266,15 @@ class Session:
             self._speaking = True
 
             speed = self.effective_rate
-            if TTS_MODE == "cloud":
+            if TTS_MODE == "lab":
+                from . import lab
+
+                reply = pick_reply(heard)
+
+                def source():
+                    yield from lab.synthesize(reply, "gentle", cancelled=cancel.is_set,
+                                              voice=self.voice, speech_rate=speed)
+            elif TTS_MODE == "cloud":
                 from . import tts
 
                 reply = pick_reply(heard)
@@ -363,7 +378,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json({"sid": sess.id, "tts": TTS_MODE,
                                "asr_model": sess.stream.model_version,
                                "voice": sess.voice, "rate": sess.rate,
-                               "auto": sess.auto, "voices": VOICE_NAMES})
+                               "auto": sess.auto, "voices": _voice_names()})
         sess = self._session(self.path.split("?", 1)[-1])
         if sess is None:
             return self._json({"error": "no session"}, 404)
@@ -377,7 +392,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json({"ok": True})
         if self.path.startswith("/config"):
             cfg = json.loads(body or b"{}")
-            if cfg.get("voice") in VOICE_NAMES:
+            if cfg.get("voice") in _voice_names():
                 sess.voice = cfg["voice"]
             if "rate" in cfg:
                 sess.rate = round(max(0.85, min(1.1, float(cfg["rate"]))), 2)
@@ -428,16 +443,21 @@ def main() -> None:
     global CREDS, TTS_MODE
     ap = argparse.ArgumentParser()
     ap.add_argument("--creds", help="控制台导出的 CSV；不给则用本地成品配音")
+    ap.add_argument("--tts", choices=["clips", "cloud", "lab"],
+                    help="配音后端：lab=实验室 IndexTTS-2.5（默认 8430），cloud=百炼，clips=本地成品")
     ap.add_argument("--asr", default=None, choices=["funasr", "fixture"],
                     help="识别后端；默认 funasr（本机装了就用），否则 fixture")
     ap.add_argument("--port", type=int, default=8420)
     args = ap.parse_args()
 
+    if args.tts:
+        TTS_MODE = args.tts
     if args.creds:
         if not Path(args.creds).exists():
             raise SystemExit(f"凭据文件不存在：{args.creds}")
         CREDS = args.creds
-        TTS_MODE = "cloud"
+        if TTS_MODE != "lab":
+            TTS_MODE = "cloud"
 
     backend = args.asr
     if backend is None:

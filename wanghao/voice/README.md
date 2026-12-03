@@ -68,6 +68,61 @@ python3 -m wanghao.voice.live_server --asr fixture
 - 每回合先发一条 `rate` 事件（`value` 实际语速、`user` 用户设定、`reason` 依据），
   页面据此显示"实际 0.94 · 你刚才说得慢（2.8 字/秒），我跟着慢一点"。
 
+## 实验室 IndexTTS-2.5 后端（2026-12-03 定稿）
+
+线上音色不再走云端，改为实验室 2×5090 上的 IndexTTS-2.5。服务端在 8430，
+只对 SSH 开放；本机用 `tools/lab_tts_tunnel.py` 把 `127.0.0.1:8430` 转过去，
+`app/media.py` 按 `PSYCHE_TTS_BACKEND=lab` 选择 `wanghao/voice/lab.py`。
+
+| 人设 | id | 后端 | 参考音 | 说明 |
+| --- | --- | --- | --- | --- |
+| 红红 | `B` | 零样本（基础模型） | `refs/refix/B_cat4.wav` | 试听后定稿；约 16 秒长参考音，长句更稳 |
+| 小卡 | `01` | LoRA 合并模型 `lora/serve2/01_lr5e6_e1` | `refs/refix/01_cat2.wav` | 服务端固定 `duration_factor` ×1.2 |
+| 小U | `13` | 零样本（基础模型） | `refs/refix/13_cat2.wav` | 试听后定稿 |
+
+- **感情向量**：三个音色、所有 `voice_style` 都带 emo/alpha，不再有无向量的请求；
+  `neutral/steady/soft` 用轻 calm（alpha 0.30），`gentle` 0.35、`check_in` 0.40。
+  服务端把命名情绪按 0.6 权重展开成 8 维向量，再乘 alpha。
+- **逐句情绪**：`lab.line_emotion(text, voice_style)` 按这一句在说什么覆盖整轮基线：
+  安慰/道歉用 calm，鼓励/玩笑用轻 happy，只有真正意外才 surprised，其余退回
+  整轮语调。自动档只用 calm/happy/surprised；sad/angry/afraid 等重情绪只通过
+  `emotion=` 显式调用。这样“别急，慢慢来”不会被说成难过，玩笑也不会用平稳腔；
+  陪伴系统的主色仍是安慰贴心。
+- **8 维情感**：基座本身支持 `happy / angry / sad / afraid / disgusted /
+  melancholic / surprised / calm`，来自预训练的 `feat2.pt`（73 条情感原型），
+  **不是 LoRA 训练出来的**；LoRA 只学音色和自然韵律，语料没有逐条情感标签。
+  对白合同层仍只用 calm/happy；其余情感通过 `lab.synthesize(..., emotion=...,
+  alpha=...)` 显式调用，不会自动塞进对白。
+- **叠字稳定解码**：中文叠字（“慢慢来”“好好休息”）在采样解码下偶发只剩一个字。
+  服务端检测到 `([一-鿿])\1` 时自动改用确定性解码：红红 B、小卡 01 用
+  `do_sample=False, num_beams=2`，小U 13 用 `num_beams=3`。
+  红红用 beam=3 仍会丢一个“慢”，beam=2 才稳定；小卡用 beam=3 会保住“慢慢来”
+  但把“刚才”读成“当餐/汤菜”，beam=2 两句都正确。普通句子仍用采样；请求可用
+  `stable=true/false` 强制，响应头 `X-Decode` 标明实际模式。
+- **语速**：`lab.py` 把 `speech_rate` 换成 `duration_factor = 1/(rate × 1.05)`，
+  服务端再乘该音色自己的固定补偿（只有小卡 ×1.2）。1.05 是与云端后端
+  `tts.BASE_SPEECH_RATE` 对齐的基线，用户偏好 0.85/1.0/1.15 的语义不变；
+  试听页按 1.0 生成时，实际已经是 1.05 倍。因此小卡在 1.0 倍语速下也接近自然时长。
+- **字面笑声（2026-12-03 定稿）**：IndexTTS 会把“哈哈”念成两个字，三个音色
+  都不自然。试听 30 条候选后，王皓只认可 `refs/emo/happy_s11.wav`（快乐参考音）；
+  CC0 真人笑声参考（`laugh_ref_4s.wav`）和字面 happy 向量都被否决，不再用于
+  定稿。现在含“哈哈/嘿嘿/呵呵”的句子自动改走 `emo_audio_prompt`（采样解码、
+  α1.0）；小卡同时关掉 LoRA 的 ×1.2 时长补偿，保证和试听候选一致。服务端
+  `EMO_REFS` 只接受该目录下的 wav 文件名，`/tts` 新增 `emo_audio` 与
+  `compensate` 两个字段；其他句子仍按原情绪向量合成。定稿试听包在
+  `assets/voice/demos/psyche-final-2026-12-03.zip`。
+- **服务端源码**：`wanghao/tools/voice/lab_tts_server.py`（与服务器
+  `/mnt/data1/home/wh/psyche/index-tts/lab_tts_server.py` 保持同一份）。启动：
+
+  ```sh
+  cd /mnt/data1/home/wh/psyche/index-tts
+  setsid nohup .venv/bin/python lab_tts_server.py --port 8430 --warmup \
+      > ../lab_tts_server.log 2>&1 < /dev/null &
+  ```
+
+  `/health` 会返回每个音色的 backend 与固定时长因子；服务同时常驻基础模型和
+  小卡 LoRA 两个实例，逐句串行推理。
+
 ## 已验证（2026-11-27，M4）
 
 | 项 | 结果 |

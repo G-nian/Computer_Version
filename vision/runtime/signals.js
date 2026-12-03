@@ -510,6 +510,9 @@ export function createSignalTracker(options = {}) {
       yaw: round3(yaw),
       // 本轮流头的峰值偏航：现场调阈值时最有用
       yawPeak: round3(headPeak),
+      // 最原始的输入：用来区分"帧没更新"与"算法算错"
+      yawRaw: pose ? round3(pose.yaw) : 0,
+      eyeSpan: pose ? round3(pose.eyeSpan ?? 0) : 0,
       yawDev: round3(yawDev),
       yawSpeed: round3(yawSpeed),
       headSignal: round3(headSignal),

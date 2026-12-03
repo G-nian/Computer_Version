@@ -218,10 +218,12 @@ async function startOnMainThread(videoElement, onObservation, config, clock) {
         const model = emotion.update(frame.blendshapes, frame.t_ms, snapshot.quality, extras);
         // 弱证据（emission_status=unknown）不发 model_result：契约要求 labels 非空，
         // 文档也写明"未知结果不触发分类反馈"；12 Hz 的过程量走 onEmotion 给页面/面板。
-        if (model && model.emit_model_result && model.labels.length > 0) {
-          pipeline.pushModelResult({ ...model, quality: snapshot.quality });
-        } else if (model && config.onEmotion) {
-          config.onEmotion({ ...model, quality: snapshot.quality });
+        if (model) {
+          // model_result 与 12 Hz 过程量是两条通道：前者按 4 Hz 变化发，后者每帧都给页面
+          if (model.emit_model_result && model.labels.length > 0) {
+            pipeline.pushModelResult({ ...model, quality: snapshot.quality });
+          }
+          config.onEmotion?.({ ...model, quality: snapshot.quality });
         }
       }
     } catch (error) {
@@ -329,6 +331,9 @@ async function startWithWorker(videoElement, onObservation, config, clock) {
       config.onDebug?.(message.debug, null);
     } else if (message.type === "calibration") {
       config.onCalibration?.(message.result);
+    } else if (message.type === "state") {
+      // Worker 侧 12 Hz 过程量（页面录制/证据面板用）
+      config.onEmotion?.(message.state);
     } else if (message.type === "stage") {
       config.onStage?.(message.name, message.ms, message.totalMs);
     } else if (message.type === "tick") {
@@ -361,6 +366,8 @@ async function startWithWorker(videoElement, onObservation, config, clock) {
       emotionMinScore: config.emotionMinScore,
       // 只有页面要用调试面板时才让 Worker 每帧回传判据，避免无谓的消息量
       debug: Boolean(config.onDebug),
+      // 页面要录基线报告时，让 Worker 把 12 Hz 过程量也回传
+      stateStream: Boolean(config.onEmotion),
     },
   });
 

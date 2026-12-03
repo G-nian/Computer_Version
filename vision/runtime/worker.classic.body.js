@@ -169,6 +169,10 @@ self.onmessage = async function (event) {
           head: head,
         });
         // 弱证据不发 model_result（labels 必须非空；未知结果不触发分类反馈）
+        // 12 Hz 过程量回传：页面录制基线报告需要（只在页面传了 onEmotion 时才开）
+        if (model && visionConfig && visionConfig.stateStream) {
+          self.postMessage({ type: "state", state: Object.assign({}, model, { quality: snapshot.quality }) });
+        }
         if (model && model.emit_model_result && model.labels.length > 0) {
           var payload = {
             t_ms: model.t_ms,

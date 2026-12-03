@@ -221,8 +221,16 @@ export function isDrifted(sample, calibration, thresholds = {}) {
   if (Number.isFinite(sample.brightness) && Number.isFinite(calibration.brightness)) {
     if (Math.abs(sample.brightness - calibration.brightness) > limits.brightnessDelta) reasons.push("lighting_changed");
   }
-  if (Number.isFinite(sample.yaw) && Number.isFinite(calibration.yaw?.mean)) {
-    if (Math.abs(Math.abs(sample.yaw) - calibration.yaw.mean) > limits.yawDelta) reasons.push("pose_changed");
+  // 注意：必须比较**带符号的原始偏航**。若拿已扣除基线的相对偏航去比绝对基线，
+  // 校准后 yaw 会变成 0，而基线是 0.6，于是立刻判成 pose_changed，导致反复重采。
+  const baseYaw = calibration.yawBaseline?.signed ?? calibration.yaw?.signed ?? 0;
+  const sampleYaw = Number.isFinite(sample.yawSigned)
+    ? sample.yawSigned
+    : Number.isFinite(sample.yaw)
+      ? sample.yaw
+      : null;
+  if (sampleYaw !== null && Number.isFinite(baseYaw)) {
+    if (Math.abs(sampleYaw - baseYaw) > limits.yawDelta) reasons.push("pose_changed");
   }
   if (Number.isFinite(sample.faceRatio) && Number.isFinite(calibration.faceRatio?.mean) && calibration.faceRatio.mean > 0) {
     if (sample.faceRatio / calibration.faceRatio.mean < limits.faceRatioRatio) reasons.push("framing_changed");

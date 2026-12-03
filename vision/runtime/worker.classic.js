@@ -196,10 +196,19 @@ function headPose(landmarks) {
   const eyeSpan = dist(lOut ?? lIn, rOut ?? rIn) || dist(lIn, rIn);
   if (!Number.isFinite(eyeSpan) || eyeSpan <= 0) return null;
 
-  const yaw = clamp((nose.x - eyeMidX) / eyeSpan, -1, 1) * 1.2;
+  // 偏航：鼻尖相对**脸部外接框中心**的横向偏移 / 脸宽。
+  // 之前用"相对两眼中点 / 眼距"并钳到 ±1，实测会长期顶在上限（原始偏航恒为 -1.2），
+  // 人再转也不变化 → 偏差恒 0、永远不出转头事件。改成相对脸宽后不会饱和，
+  // 而且与眼睛定位是否精确无关（现场实测眼距=0.233 时旧公式直接越界）。
+  const box = faceBox(landmarks);
+  const yawSpan = box && box.width > 0 ? box.width : eyeSpan;
+  const yawCenter = box ? box.centerX : eyeMidX;
+  const yawRatio = (nose.x - yawCenter) / (yawSpan || 1);
+  const yaw = clamp(yawRatio, -1, 1) * 2;
+
   const chinDx = Math.abs(chin.y - eyeMidY) || 1;
   const pitch = clamp((nose.y - eyeMidY) / chinDx, 0, 1) * 2 - 1;
-  return { yaw, pitch, eyeSpan };
+  return { yaw, pitch, eyeSpan, yawRatio, noseX: nose.x, yawCenter };
 }
 
 /**
@@ -492,8 +501,10 @@ function createSignalTracker(options = {}) {
       }
     } else {
       if (headSignal > headPeak) headPeak = headSignal;
-      // 释放：偏移与速度都回到静息水平（慢速参考会自行跟随当前姿势）
-      if (yawDev <= thresholds.yawOff && yawSpeed <= thresholds.yawOff) {
+      // 释放：偏移回到静息水平，或头已经回到绝对中心（基线已归零），
+      // 且没有正在发生的大幅移动。这样"转右→回正→转左"不会只报一次。
+      const centered = Math.abs(yawSigned) <= thresholds.yawOff;
+      if ((yawDev <= thresholds.yawOff || centered) && yawSpeed <= 0.12) {
         headTurned = false;
         headAbove = 0;
         headEmitted = false;
@@ -514,6 +525,7 @@ function createSignalTracker(options = {}) {
       yawPeak: round3(headPeak),
       // 最原始的输入：用来区分"帧没更新"与"算法算错"
       yawRaw: pose ? round3(pose.yaw) : 0,
+      yawRatio: pose ? round3(pose.yawRatio ?? 0) : 0,
       eyeSpan: pose ? round3(pose.eyeSpan ?? 0) : 0,
       yawDev: round3(yawDev),
       yawSpeed: round3(yawSpeed),
@@ -1211,8 +1223,16 @@ function isDrifted(sample, calibration, thresholds = {}) {
   if (Number.isFinite(sample.brightness) && Number.isFinite(calibration.brightness)) {
     if (Math.abs(sample.brightness - calibration.brightness) > limits.brightnessDelta) reasons.push("lighting_changed");
   }
-  if (Number.isFinite(sample.yaw) && Number.isFinite(calibration.yaw?.mean)) {
-    if (Math.abs(Math.abs(sample.yaw) - calibration.yaw.mean) > limits.yawDelta) reasons.push("pose_changed");
+  // 注意：必须比较**带符号的原始偏航**。若拿已扣除基线的相对偏航去比绝对基线，
+  // 校准后 yaw 会变成 0，而基线是 0.6，于是立刻判成 pose_changed，导致反复重采。
+  const baseYaw = calibration.yawBaseline?.signed ?? calibration.yaw?.signed ?? 0;
+  const sampleYaw = Number.isFinite(sample.yawSigned)
+    ? sample.yawSigned
+    : Number.isFinite(sample.yaw)
+      ? sample.yaw
+      : null;
+  if (sampleYaw !== null && Number.isFinite(baseYaw)) {
+    if (Math.abs(sampleYaw - baseYaw) > limits.yawDelta) reasons.push("pose_changed");
   }
   if (Number.isFinite(sample.faceRatio) && Number.isFinite(calibration.faceRatio?.mean) && calibration.faceRatio.mean > 0) {
     if (sample.faceRatio / calibration.faceRatio.mean < limits.faceRatioRatio) reasons.push("framing_changed");
@@ -1506,7 +1526,11 @@ function createPipeline(options = {}) {
   const driftFrames = Math.max(1, options.driftFrames ?? 5);
 
   function driftSample(snapshot) {
-    return { brightness: snapshot.brightness, yaw: snapshot.yaw, faceRatio: snapshot.faceRatio };
+    return {
+      brightness: snapshot.brightness,
+      yawSigned: snapshot.yawSigned,
+      faceRatio: snapshot.faceRatio,
+    };
   }
 
   /** 漂移持续 driftFrames 帧 → 重新采一次基线（旧基线先留用，新基线到了再替换） */

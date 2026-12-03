@@ -338,7 +338,7 @@ test("个人偏航基线：天生偏头的人不再被误判成转头", () => {
 
 test("转头：小幅单帧尖峰要两帧才触发，大幅快速转头一帧就触发", () => {
   // 小幅：偏移刚过起判（0.16），单帧不算，连续两帧才算
-  const small = centeredFace({ 1: { x: 0.532, y: 0.55 } });
+  const small = centeredFace({ 1: { x: 0.522, y: 0.55 } });
   const smallTracker = createSignalTracker();
   const base = { blendshapes: blend([["jawOpen", 0.02]]), brightness: 130 };
   for (let t = 0; t <= 150; t += 50) {

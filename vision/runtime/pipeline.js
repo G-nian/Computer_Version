@@ -25,7 +25,11 @@ export function createPipeline(options = {}) {
   const driftFrames = Math.max(1, options.driftFrames ?? 5);
 
   function driftSample(snapshot) {
-    return { brightness: snapshot.brightness, yaw: snapshot.yaw, faceRatio: snapshot.faceRatio };
+    return {
+      brightness: snapshot.brightness,
+      yawSigned: snapshot.yawSigned,
+      faceRatio: snapshot.faceRatio,
+    };
   }
 
   /** 漂移持续 driftFrames 帧 → 重新采一次基线（旧基线先留用，新基线到了再替换） */

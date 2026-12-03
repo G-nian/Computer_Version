@@ -52,8 +52,8 @@ const DEFAULT_THRESHOLDS = {
   /** 连续多少帧超过 mouthOn 才认定"在动嘴"，压住单帧噪声 */
   mouthFramesToArm: 2,
   /** 头部偏航（弧度）超过它就算"转头/偏开" */
-  yawOn: 0.18,
-  yawOff: 0.08,
+  yawOn: 0.14,
+  yawOff: 0.06,
   /** 有效人脸面积占画面的下限 */
   minFaceRatio: 0.02,
   /** 亮度 0-255 的下限 */
@@ -78,6 +78,8 @@ const DEFAULT_THRESHOLDS = {
   headFramesToArm: 2,
   /** 慢速参考偏航的 EMA 系数：约 1.5 s 收敛，用来吸收"一直保持的姿势" */
   yawRefAlpha: 0.02,
+  /** 快速转头：单帧角速度超过这个值就直接算一次转头（慢速参考来不及跟） */
+  yawFastOn: 0.22,
   /** unavailable 的重复上报冷却：人脸检测抖动时不要刷屏 */
   unavailableCooldownMs: 1500,
   /** 人脸重新稳定这么久之后才允许再报一次 unavailable */
@@ -283,6 +285,7 @@ function createSignalTracker(options = {}) {
   // 慢速参考偏航：跟随"当前保持的头部姿势"。转头事件 = 相对它的一次突变，
   // 这样既不需要人的绝对幅度很大，也不会因为"一直偏着头"而持续报。
   let yawRef = null;
+  let prevYawSigned = null;
   // 这一轮转头是否已经发过事件：一直偏着头不能按冷却反复发
   let headEmitted = false;
   let yawOffset = 0;
@@ -361,6 +364,7 @@ function createSignalTracker(options = {}) {
     headEmitted = false;
     headPeak = 0;
     yawRef = null;
+    prevYawSigned = null;
   }
 
   function reset() {
@@ -470,22 +474,26 @@ function createSignalTracker(options = {}) {
       yawRef = yawRef === null ? yawSigned : yawRef + (yawSigned - yawRef) * thresholds.yawRefAlpha;
     }
     const yawDev = pose ? Math.abs(yawSigned - (yawRef ?? yawSigned)) : 0;
+    // 角速度：快速转头时参考来不及跟，靠它兜住（噪声一般在 0.03 以下）
+    const yawSpeed = pose && prevYawSigned !== null ? Math.abs(yawSigned - prevYawSigned) : 0;
+    if (pose) prevYawSigned = yawSigned;
+    const headSignal = Math.max(yawDev, yawSpeed);
 
     if (!headTurned) {
-      if (yawDev >= thresholds.yawOn) {
+      const fastTurn = headSignal >= thresholds.yawFastOn;
+      if (headSignal >= thresholds.yawOn) {
         headAbove += 1;
-        if (headAbove >= thresholds.headFramesToArm) {
+        if (fastTurn || headAbove >= thresholds.headFramesToArm) {
           headTurned = true;
-          headPeak = yawDev;
+          headPeak = headSignal;
         }
       } else {
         headAbove = 0;
       }
     } else {
-      if (yawDev > headPeak) headPeak = yawDev;
-      // 慢速参考会跟随当前姿势，dev 自然回落到 off；只认这一个释放条件，
-      // 否则持续偏头时 dev 的缓慢下降会被误判成"又转了一次"
-      if (yawDev <= thresholds.yawOff) {
+      if (headSignal > headPeak) headPeak = headSignal;
+      // 释放：偏移与速度都回到静息水平（慢速参考会自行跟随当前姿势）
+      if (yawDev <= thresholds.yawOff && yawSpeed <= thresholds.yawOff) {
         headTurned = false;
         headAbove = 0;
         headEmitted = false;
@@ -505,6 +513,8 @@ function createSignalTracker(options = {}) {
       // 本轮流头的峰值偏航：现场调阈值时最有用
       yawPeak: round3(headPeak),
       yawDev: round3(yawDev),
+      yawSpeed: round3(yawSpeed),
+      headSignal: round3(headSignal),
       // 带符号的原始偏航：个人基线要它，取绝对值会丢符号
       yawSigned: pose ? round3(pose.yaw) : 0,
       headTurned,

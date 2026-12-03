@@ -203,6 +203,8 @@
       let seq = createSeqCounter(0);
       let stopVision = null;
       let cameraAborted = false;
+      // 近 3 秒的偏航偏移/速度峰值：现场判断"转头到底有没有被采到"
+      let headWindow = [];
       let stream = null;
       let previewRaf = 0;
       const stages = [];
@@ -561,10 +563,15 @@
             },
             onDebug: (snapshot) => {
               if (!snapshot) return;
+              headWindow.push({ t: snapshot.t_ms, dev: snapshot.yawDev ?? 0, speed: snapshot.yawSpeed ?? 0 });
+              headWindow = headWindow.filter((item) => snapshot.t_ms - item.t <= 3000);
+              const maxDev = headWindow.reduce((max, item) => Math.max(max, item.dev), 0);
+              const maxSpeed = headWindow.reduce((max, item) => Math.max(max, item.speed), 0);
               debugEl.textContent =
                 `face=${snapshot.face} quality=${snapshot.quality}` +
                 (snapshot.reasons?.length ? `(${snapshot.reasons.join("/")})` : "") +
-                ` raw=${snapshot.raw} 静息基线=${snapshot.mouthFloor} 起判=${snapshot.mouthGateOn} 偏航峰=${snapshot.yawPeak ?? 0} 当前偏差=${snapshot.yawDev ?? 0}（起判 0.18）` +
+                ` raw=${snapshot.raw} 静息基线=${snapshot.mouthFloor} 起判=${snapshot.mouthGateOn} 偏航峰=${snapshot.yawPeak ?? 0} 偏差=${snapshot.yawDev ?? 0} 速度=${snapshot.yawSpeed ?? 0}（起判 0.14 / 快速 0.22）` +
+                `\n近3秒 最大偏差=${maxDev.toFixed(2)} 最大速度=${maxSpeed.toFixed(2)}` +
                 ` 窗均=${snapshot.window?.mean} 活跃占比=${snapshot.window?.activeRatio}` +
                 ` gaze=${snapshot.gazeX ?? "?"}${snapshot.lookingAtCamera ? "（看镜头）" : ""}`;
             },

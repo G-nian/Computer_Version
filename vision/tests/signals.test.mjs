@@ -336,16 +336,24 @@ test("个人偏航基线：天生偏头的人不再被误判成转头", () => {
   assert.equal(emitted.filter((item) => item.event === "head_turn").length, 0, "不该再报转头");
 });
 
-test("转头消抖：单帧尖峰不触发，连续两帧才触发", () => {
-  const shifted = centeredFace({ 1: { x: 0.62, y: 0.55 } });
-  const base = { landmarks: shifted, blendshapes: blend([["jawOpen", 0.02]]), brightness: 130 };
-  const tracker = createSignalTracker();
-  // 正脸打底
+test("转头：小幅单帧尖峰要两帧才触发，大幅快速转头一帧就触发", () => {
+  // 小幅：偏移刚过起判（0.16），单帧不算，连续两帧才算
+  const small = centeredFace({ 1: { x: 0.532, y: 0.55 } });
+  const smallTracker = createSignalTracker();
+  const base = { blendshapes: blend([["jawOpen", 0.02]]), brightness: 130 };
   for (let t = 0; t <= 150; t += 50) {
-    tracker.push({ ...base, landmarks: centeredFace(), t_ms: t });
+    smallTracker.push({ ...base, landmarks: centeredFace(), t_ms: t });
   }
-  assert.equal(tracker.push({ ...base, t_ms: 200 }), null, "第一帧只记账，不发事件");
-  assert.equal(tracker.push({ ...base, t_ms: 280 })?.event, "head_turn");
+  assert.equal(smallTracker.push({ ...base, landmarks: small, t_ms: 200 }), null, "单帧小幅不算转头");
+  assert.equal(smallTracker.push({ ...base, landmarks: small, t_ms: 280 })?.event, "head_turn");
+
+  // 大幅快速：一帧就够（角速度兜底）
+  const fast = centeredFace({ 1: { x: 0.62, y: 0.55 } });
+  const fastTracker = createSignalTracker();
+  for (let t = 0; t <= 150; t += 50) {
+    fastTracker.push({ ...base, landmarks: centeredFace(), t_ms: t });
+  }
+  assert.equal(fastTracker.push({ ...base, landmarks: fast, t_ms: 200 })?.event, "head_turn", "快速转头应立刻触发");
 });
 
 test("转头：一直偏着头也只在跨越时发一条，不再按冷却刷屏", () => {

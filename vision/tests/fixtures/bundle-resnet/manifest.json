@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "kind": "resnet18",
+  "model_version": "dryrun-resnet18@sha256:fdeab9ac",
+  "label_version": "ferplus-proposed-v1",
+  "preprocessing": {
+    "input_type": "image",
+    "crop": "pre_cropped_face_no_detector",
+    "resize": [
+      224,
+      224
+    ],
+    "interpolation": "bilinear",
+    "antialias": true,
+    "channel_order": "RGB",
+    "scale": 255.0,
+    "mean": [
+      0.485,
+      0.456,
+      0.406
+    ],
+    "std": [
+      0.229,
+      0.224,
+      0.225
+    ],
+    "exif_transpose": true
+  },
+  "threshold": 0.4,
+  "labels_file": "labels.json",
+  "label_order": [
+    "neutral",
+    "happiness",
+    "surprise",
+    "sadness",
+    "anger",
+    "disgust",
+    "fear",
+    "contempt"
+  ],
+  "weights": {
+    "file": "weights.bin",
+    "sha256": "fdeab9acf3710362bd2658cdc9a29e8f9c757fcf9811603a8c447cd1d9151108"
+  },
+  "note": "dry-run 夹具：用于验证权重包就绪体检与推理链路，不是真实权重"
+}

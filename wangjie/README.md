@@ -103,6 +103,8 @@ node vision/tools/build_worker.mjs
 
 | 双向接口层 | 完成 | `api.js` 声明三个插槽（模型/契约/分析）+ 门面 `createVisionSystem`；`docs/integration.md` 写明对方交付后改哪一行 |
 
+| 真实模型就绪演练 | 完成 | 假运行时跑通 224×224 NCHW 推理；`model_readiness.mjs` 一条命令列出还缺什么；两份夹具（fixture / 结构齐全）对照 |
+
 ## 还没做完
 
 - **24 段标注对照**（W5/W7）：素材、标注流程、指标脚本都就绪，缺陈尧武集成层的

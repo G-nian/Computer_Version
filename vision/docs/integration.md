@@ -146,3 +146,29 @@ const gesture = createAnalysisProvider({
 - `VISION_API_VERSION` 在插槽语义变化时 +1；
 - 契约版本独立于接口版本：接口 v1 同时支持 `contractVersion` 1 与 2；
 - 所有插槽都会在**构造时校验**（缺字段直接抛错），避免"接上了但静默不生效"。
+
+## 五、权重包就绪体检（郭子毅交付当天用它验收）
+
+```powershell
+node vision/tools/model_readiness.mjs --bundle <权重包目录>
+```
+
+逐项输出：
+
+| 检查 | 通过条件 |
+| --- | --- |
+| `manifest.json` | 可解析，`kind` 为 `resnet18` |
+| `labels.json` | 可解析，`label_version` 与 manifest 一致 |
+| `weights 文件` | 存在，且 SHA-256 与 manifest 一致 |
+| `结构校验` | 与 `check-manifest` 同规则（预处理/阈值/label_order/SHA-256） |
+| `推理链路` | 用假运行时跑一次 224×224 NCHW 推理，类别数/顺序正确 |
+| `归一化` | ImageNet mean/std 与训练侧一致 |
+
+结论只有两种：`✅ 可以直接推理`（退出码 0）或 `⚠️ 尚不可推理` + **还缺什么**清单。
+
+仓库里有两份夹具可直接对照：
+
+```powershell
+node vision/tools/model_readiness.mjs --bundle vision/training                        # fixture 包 → 报告"还缺真实权重"
+node vision/tools/model_readiness.mjs --bundle vision/tests/fixtures/bundle-resnet   # 结构齐全 → 全绿，证明链路就绪
+```

@@ -249,6 +249,18 @@ egions | 眉 / 眼 / 口鼻 / 下颌的均值与峰值 | 52 维 blendshape 聚�
   并通过 onCalibrationStale(reasons) 通知页面；
 - 手工重采：pipeline.finishCalibration() 可在摄像头关闭时提前结项。
 
+
+### 输出速率与分时调度（第 3 步）
+
+- **双速率**：过程量（regions/asym/intensity/affect/events/blink）按 emotionStateIntervalMs（默认 83 ms ≈ 12 Hz）输出；
+  标签（model_result）仍按 emotionIntervalMs（默认 250 ms = 4 Hz），且默认 onlyOnChange——
+  标签与置信度稳定时不重复发，避免 12 Hz 把服务端刷爆。
+- **调用方约定**：只有 state.emit_model_result === true 时才 pushModelResult；
+  其余 12 Hz 过程量走 onEmotion（页面/证据面板消费，不进事件流）。
+- **调度接口**：ision/runtime/scheduler.js 定义脸每帧、姿态每 3 帧、手势每 2 帧，
+  掉帧时按 DROP_ORDER = [pose, gesture] 减负（先丢姿态、再丢手势，脸永远不丢）。
+  手势/姿态分析尚未接入，模块与测试已就位，接入时把 plan() 当这一帧跑不跑的依据即可。
+
 ## 表情分类器（可注入）
 
 现在默认是**规则版**：MediaPipe 的 52 个 blendshape → FER+ 八类，model_version=blendshape-au-v1。

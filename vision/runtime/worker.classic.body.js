@@ -82,6 +82,7 @@ async function visionInit(config) {
   // 表情规则分类和主线程共用 emotion.js（已拼进本脚本）；真权重接入后换这里即可。
   visionEmotion = config.emotion === false ? null : createEmotionTracker({
     intervalMs: config.emotionIntervalMs,
+    stateIntervalMs: config.emotionStateIntervalMs || config.emotionIntervalMs,
     minScore: config.emotionMinScore,
   });
   // 若校准在表情模块创建之前就已产出（极短窗口），补一次
@@ -168,7 +169,7 @@ self.onmessage = async function (event) {
           head: head,
         });
         // 弱证据不发 model_result（labels 必须非空；未知结果不触发分类反馈）
-        if (model && model.labels && model.labels.length > 0) {
+        if (model && model.emit_model_result && model.labels.length > 0) {
           var payload = {
             t_ms: model.t_ms,
             labels: model.labels,

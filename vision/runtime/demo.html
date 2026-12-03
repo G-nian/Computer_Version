@@ -123,6 +123,11 @@
         </div>
 
         <div class="panel">
+          <h2>过程量（FR1/FR2 · 12 Hz）</h2>
+          <div class="kv" id="state">（等 1.5 s 校准后的过程量输出）</div>
+        </div>
+
+        <div class="panel">
           <h2>加载阶段</h2>
           <div class="kv" id="stages">（还没有阶段记录）</div>
         </div>
@@ -163,6 +168,7 @@
       const statsEl = document.getElementById("stats");
       const diagEl = document.getElementById("diag");
       const debugEl = document.getElementById("debug");
+      const stateEl = document.getElementById("state");
       const calibrationEl = document.getElementById("calibration");
       const stagesEl = document.getElementById("stages");
       const logEl = document.getElementById("log");
@@ -319,6 +325,7 @@
         logEl.innerHTML = "";
         statsEl.textContent = "";
         debugEl.textContent = "（还没收到帧）";
+        stateEl.textContent = "（等 1.5 s 校准后的过程量输出）";
         calibrationEl.textContent = "（尚未完成校准）";
         stages.length = 0;
         renderStages();
@@ -459,6 +466,22 @@
                 // 基线帧数：确认 52 维个人基线真的采到了（只留内存，不落库）
                 ` · 基线 ${result.baseline?.frames ?? 0} 帧` +
                 ` · 建议首轮${result.guidance?.engageFromFirstTurn ? "启用" : "不启用"}视觉`;
+            },
+            onEmotion: (state) => {
+              // 12 Hz 的过程量：现场就能看到“动作 → 效价/强度”，但**不显示分数给用户**
+              // （演示版这里是给答辩用的证据面板；麻瓜版不会渲染这些数字）
+              if (!state || !state.affect) return;
+              const region = state.intensity?.perRegion ?? {};
+              const lines = [
+                `效价 ${state.affect.valence.toFixed(2)} · 唤醒 ${state.affect.arousal.toFixed(2)} · 置信 ${state.affect.confidence.toFixed(2)}`
+                  + (state.affect.consistency ? ` · 一致性 ${state.affect.consistency.status}` : ""),
+                `强度 ${state.intensity?.overall ?? "?"}（眉 ${region.brow ?? "?"} / 眼 ${region.eye ?? "?"} / 口 ${region.mouth ?? "?"}）`,
+                `左右差 眉 ${state.asym?.brow ?? "?"} · 嘴 ${state.asym?.mouth ?? "?"} · 颊 ${state.asym?.cheek ?? "?"}`,
+              ];
+              if (state.events?.length) {
+                lines.push("事件 " + state.events.map((item) => `${item.kind}:${item.state}`).join(" · "));
+              }
+              stateEl.textContent = lines.join('\n');
             },
             onDebug: (snapshot) => {
               if (!snapshot) return;

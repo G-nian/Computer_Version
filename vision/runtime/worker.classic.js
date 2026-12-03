@@ -1233,6 +1233,7 @@ function scoreEmotions(faceBlendshapes) {
  */
 function createEmotionTracker({
   intervalMs = 250,
+  stateIntervalMs = intervalMs,
   smooth = 0.35,
   minScore = 0.4,
   classifier = null,
@@ -1240,6 +1241,8 @@ function createEmotionTracker({
   affect = true,
   events = true,
   consistency = true,
+  /** 只在标签变化/置信度跳变时发 model_result，避免 4 Hz 稳定刷屏 */
+  onlyOnChange = true,
 } = {}) {
   const active = classifier ?? {
     modelVersion: EMOTION_MODEL_VERSION,
@@ -1252,6 +1255,10 @@ function createEmotionTracker({
 
   let smoothed = null;
   let lastEmit = -Infinity;
+  let lastStateEmit = -Infinity;
+  let lastLabel = null;
+  let lastConfidence = 0;
+  let lastEmission = "unknown";
   // 52 维个人基线（calibrate.js 产出）；没有它时强度用默认静息先验
   let baselineRegions = null;
 
@@ -1263,10 +1270,18 @@ function createEmotionTracker({
   function reset() {
     smoothed = null;
     lastEmit = -Infinity;
+    lastStateEmit = -Infinity;
+    lastLabel = null;
+    lastConfidence = 0;
+    lastEmission = "unknown";
     detector?.reset();
   }
 
   /**
+   * 双速率输出：
+   *   - 过程量（regions/asym/intensity/affect/events/blink/…）按 stateIntervalMs（默认 12 Hz）
+   *   - 标签（model_result）按 intervalMs（默认 4 Hz），且 onlyOnChange 时只在变化时发
+   *
    * @param {any} faceBlendshapes MediaPipe 的 Classifications[]
    * @param {number} t_ms
    * @param {string} quality
@@ -1276,39 +1291,72 @@ function createEmotionTracker({
     if (quality !== "good") return null;
 
     const map = blendshapeMap(faceBlendshapes);
-    // 事件每帧都跑（事件需要连续帧才能定起止），但输出仍按 intervalMs 节流
+    const hasMap = Object.keys(map).length > 0;
+    // 规则版没有 blendshape 就等于没脸，直接不产出；注入的真实模型用像素推理，不依赖 map
+    if (!classifier && !hasMap) return null;
+    // 事件每帧都跑（事件需要连续帧才能定起止），输出按 stateIntervalMs 节流
     const fired = detector ? detector.update({ map, gaze: extras.gaze ?? null, head: extras.head ?? null, t_ms }) : [];
-    if (!(t_ms - lastEmit >= intervalMs)) return null;
 
-    const scores = active.predict({ blendshapes: faceBlendshapes, t_ms, quality, ...extras });
-    if (!Array.isArray(scores) || scores.length === 0) return null;
+    const stateDue = t_ms - lastStateEmit >= stateIntervalMs;
+    const labelDue = t_ms - lastEmit >= intervalMs;
+    if (!stateDue && !labelDue) return null;
 
-    const byId = new Map(scores.map((item) => [item.label_id, item.score]));
-    smoothed = smoothed === null
-      ? Object.fromEntries(byId)
-      : Object.fromEntries(Array.from(byId, ([id, score]) => [
-        id,
-        smooth * (smoothed[id] ?? score) + (1 - smooth) * score,
-      ]));
+    let sorted = null;
+    let weak = true;
+    if (labelDue) {
+      const scores = active.predict({ blendshapes: faceBlendshapes, t_ms, quality, ...extras });
+      if (Array.isArray(scores) && scores.length > 0) {
+        const byId = new Map(scores.map((item) => [item.label_id, item.score]));
+        smoothed = smoothed === null
+          ? Object.fromEntries(byId)
+          : Object.fromEntries(Array.from(byId, ([id, score]) => [
+            id,
+            smooth * (smoothed[id] ?? score) + (1 - smooth) * score,
+          ]));
+        sorted = labelIds
+          .filter((id) => smoothed[id] !== undefined)
+          .map((label_id) => ({ label_id, score: smoothed[label_id] }))
+          .sort((a, b) => b.score - a.score);
+        if (sorted.length === 0) sorted = null;
+        else {
+          const top = sorted[0];
+          weak = top.label_id !== "neutral" && top.score < minScore;
+        }
+      }
+      lastEmit = t_ms;
+    }
 
-    const sorted = labelIds
-      .filter((id) => smoothed[id] !== undefined)
-      .map((label_id) => ({ label_id, score: smoothed[label_id] }))
-      .sort((a, b) => b.score - a.score);
-    if (sorted.length === 0) return null;
-
-    const top = sorted[0];
-    const weak = top.label_id !== "neutral" && top.score < minScore;
     const affectResult = affect ? estimateAffect(map) : null;
+    // 注入了分类器但没有预测结果、也没有事件、连 blendshape 都没有 → 没有任何可报的东西
+    if (!sorted && !fired.length && !hasMap) return null;
+    const labels = sorted && !weak ? sorted.filter((item) => item.score >= 0.05).slice(0, 3) : [];
+    const confidence = labels.length ? labels[0].score : 0;
+    const emission = labels.length ? "ok" : "unknown";
 
-    lastEmit = t_ms;
+    // 只在"标签变了 / 置信度跳变 / 太久没发"时真正推 model_result
+    let emitModelResult = labels.length > 0;
+    if (emitModelResult && onlyOnChange) {
+      const changed = lastLabel === null
+        || labels[0].label_id !== lastLabel
+        || Math.abs(confidence - lastConfidence) >= 0.15
+        || t_ms - (lastEmit - intervalMs) >= 2000;
+      emitModelResult = changed;
+    }
+    if (emitModelResult) {
+      lastLabel = labels[0].label_id;
+      lastConfidence = confidence;
+      lastEmission = "ok";
+    }
+    lastStateEmit = t_ms;
+
     return {
       t_ms,
-      // 弱证据时不编标签：labels 空，emission_status 标 unknown（"没看清"是合法输出）
-      labels: weak ? [] : sorted.filter((item) => item.score >= 0.05).slice(0, 3),
+      // 不给标签时保持空数组；调用方只在 emit_model_result 为 true 时才发 model_result
+      labels,
+      emit_model_result: emitModelResult,
       model_version: active.modelVersion,
       label_version: active.labelVersion ?? undefined,
-      emission_status: weak ? "unknown" : "ok",
+      emission_status: labels.length ? "ok" : lastEmission === "ok" ? "ok" : emission,
       // FR1 的过程量
       regions: regionStats(map),
       asym: asymmetry(map),
@@ -1319,7 +1367,7 @@ function createEmotionTracker({
         ? {
           ...affectResult,
           source: affectResult.source ?? AFFECT_SOURCE,
-          ...(consistency && !weak && sorted.length
+          ...(consistency && !weak && sorted?.length
             ? { consistency: checkConsistency(affectResult, sorted, { minScore }) }
             : {}),
         }
@@ -1532,6 +1580,7 @@ async function visionInit(config) {
   // 表情规则分类和主线程共用 emotion.js（已拼进本脚本）；真权重接入后换这里即可。
   visionEmotion = config.emotion === false ? null : createEmotionTracker({
     intervalMs: config.emotionIntervalMs,
+    stateIntervalMs: config.emotionStateIntervalMs || config.emotionIntervalMs,
     minScore: config.emotionMinScore,
   });
   // 若校准在表情模块创建之前就已产出（极短窗口），补一次
@@ -1618,7 +1667,7 @@ self.onmessage = async function (event) {
           head: head,
         });
         // 弱证据不发 model_result（labels 必须非空；未知结果不触发分类反馈）
-        if (model && model.labels && model.labels.length > 0) {
+        if (model && model.emit_model_result && model.labels.length > 0) {
           var payload = {
             t_ms: model.t_ms,
             labels: model.labels,

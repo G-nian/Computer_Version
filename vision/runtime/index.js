@@ -73,6 +73,8 @@ export const DEFAULT_OPTIONS = {
   emotion: true,
   /** 表情结果上限 4 Hz，避免 model_result 挤掉行为事件 */
   emotionIntervalMs: 250,
+  /** 过程量（区域/效价/事件）的输出频率：默认 12 Hz，落在 FR1 的 12–15 Hz 内 */
+  emotionStateIntervalMs: 83,
   /** 非中性标签低于该概率就不发，避免噪声被当成情绪 */
   emotionMinScore: 0.4,
   /** 可注入的表情分类器（见 emotion-model.js）。null = 规则版。
@@ -156,6 +158,7 @@ async function startOnMainThread(videoElement, onObservation, config, clock) {
   const emotion = config.emotion
     ? createEmotionTracker({
       intervalMs: config.emotionIntervalMs,
+      stateIntervalMs: config.emotionStateIntervalMs,
       minScore: config.emotionMinScore,
       classifier: config.emotionClassifier,
     })
@@ -214,8 +217,8 @@ async function startOnMainThread(videoElement, onObservation, config, clock) {
           : {};
         const model = emotion.update(frame.blendshapes, frame.t_ms, snapshot.quality, extras);
         // 弱证据（emission_status=unknown）不发 model_result：契约要求 labels 非空，
-        // 文档也写明"未知结果不触发分类反馈"；过程量仍可通过 onDebug/onEmotion 观察。
-        if (model && model.labels && model.labels.length > 0) {
+        // 文档也写明"未知结果不触发分类反馈"；12 Hz 的过程量走 onEmotion 给页面/面板。
+        if (model && model.emit_model_result && model.labels.length > 0) {
           pipeline.pushModelResult({ ...model, quality: snapshot.quality });
         } else if (model && config.onEmotion) {
           config.onEmotion({ ...model, quality: snapshot.quality });
@@ -354,6 +357,7 @@ async function startWithWorker(videoElement, onObservation, config, clock) {
       driftFrames: config.driftFrames,
       emotion: config.emotion,
       emotionIntervalMs: config.emotionIntervalMs,
+      emotionStateIntervalMs: config.emotionStateIntervalMs,
       emotionMinScore: config.emotionMinScore,
       // 只有页面要用调试面板时才让 Worker 每帧回传判据，避免无谓的消息量
       debug: Boolean(config.onDebug),

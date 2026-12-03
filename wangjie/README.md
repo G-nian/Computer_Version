@@ -95,6 +95,8 @@ node vision/tools/build_worker.mjs
 
 | FR1/FR2 过程量（区域/左右差/强度/事件/效价） | 进行中 | 第 1 步完成：emotion 拆 features/affect/events 三模块，返回值新增 regions/asym/intensity/affect/events/blink/emission_status；worker 已重生成 |
 
+| FR1 频率与调度 | 进行中 | 第 3 步：过程量 12 Hz、model_result 4 Hz 且只在变化时发；scheduler.js 提供脸/姿态/手势分时与“先丢姿态再丢手势”接口 |
+
 ## 还没做完
 
 - **24 段标注对照**（W5/W7）：素材、标注流程、指标脚本都就绪，缺陈尧武集成层的

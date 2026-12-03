@@ -1,20 +1,22 @@
 /**
- * 表情八类输出：MediaPipe 的 52 个 ARKit 风格 blendshape → FER+ 八类概率。
+ * 表情输出：MediaPipe 的 52 个 ARKit 风格 blendshape → 标签 + 过程量。
  *
- * 为什么先做规则版：
- *   vision/training 目前只有 fixture（manifest 写明 "No trained facial-expression
- *   weights are available"），现场不能拿假权重冒充分类器。MediaPipe 已经给出
- *   眼、眉、嘴、鼻的动作单元强度，可以先把「动作单元 → 八类」的规则链路跑通，
- *   让面板和对话真正收到 model_result；郭子毅交付真权重后，只需把这里换成
- *   ONNX/XGBoost 推理，事件字段和下游完全不变。
+ * 结构（按《一周技术路线与验收方案》4.7「emotion.js 拆成三个文件」）：
+ *   emotion/features.js  52 维 → 区域聚合 / 左右差 / 强度 / 眨眼
+ *   emotion/affect.js    动作直算 效价·唤醒（不从标签反推）+ 一致性检查
+ *   emotion/events.js    动作事件的生命周期（start / peak / end）
+ *   本文件               薄壳：节流 + EMA + 组装，保持 createEmotionTracker 接口不变
  *
- * 因此 model_version 固定为 blendshape-au-v1，绝不写成训练模型的名字。
- * 标签 id 与 vision/training/labels.json、web/avatar-preview/vision-panel.mjs 一致。
+ * 标签仍来自规则版（blendshape-au-v1）：训练侧目前只有 fixture，不能拿假权重冒充模型。
+ * 郭子毅交付真权重后，通过 classifier 注入替换（见 emotion-model.js），本文件不用改。
  *
- * 本文件不引用 DOM，可在 Node 里直接跑 `node --test`。
+ * 本文件必须只依赖 signals.js 与 emotion/ 下的纯逻辑——它会被拼进 classic worker。
  */
 
 import { blendshapeMap, clamp01 } from "./signals.js";
+import { asymmetry, blinkStats, intensity, regionStats } from "./emotion/features.js";
+import { AFFECT_SOURCE, checkConsistency, estimateAffect } from "./emotion/affect.js";
+import { createEventDetector } from "./emotion/events.js";
 
 export const EMOTION_MODEL_VERSION = "blendshape-au-v1";
 export const EMOTION_LABEL_IDS = [
@@ -81,18 +83,25 @@ export function scoreEmotions(faceBlendshapes) {
 }
 
 /**
- * 连续帧的节流 + EMA。模型结果上限 4 Hz；同一 2 秒窗口内标签抖动明显时，
- * 分数会先被平滑掉，不会一帧一个标签刷进对话。
+ * 连续帧的节流 + EMA，并在同一结果里附带过程量。
  *
- * `classifier` 可注入：默认是规则版（blendshape → 八类），传入真实模型分类器
- * （见 emotion-model.js 的 createOnnxClassifier）即可整体替换，事件字段不变。
- * 注意：本文件必须保持"只依赖 signals.js"，因为它会被拼进 classic worker。
+ * `classifier` 可注入（真实模型见 emotion-model.js）；默认规则版。
+ * `baseline` 是 calibrate.js 采到的 52 维个人基线聚合（按区域均值），用于算强度。
+ *
+ * @returns {{t_ms:number, labels:object[], model_version:string, label_version?:string,
+ *   regions?:object, asym?:object, intensity?:object, affect?:object,
+ *   events?:object[], blink?:object, gaze?:object, head?:object,
+ *   emission_status:string, consistency?:object}|null}
  */
 export function createEmotionTracker({
   intervalMs = 250,
   smooth = 0.35,
   minScore = 0.4,
   classifier = null,
+  baseline = null,
+  affect = true,
+  events = true,
+  consistency = true,
 } = {}) {
   const active = classifier ?? {
     modelVersion: EMOTION_MODEL_VERSION,
@@ -101,6 +110,7 @@ export function createEmotionTracker({
     predict: ({ blendshapes }) => scoreEmotions(blendshapes),
   };
   const labelIds = active.labelIds ?? EMOTION_LABEL_IDS;
+  const detector = events ? createEventDetector() : null;
 
   let smoothed = null;
   let lastEmit = -Infinity;
@@ -108,18 +118,23 @@ export function createEmotionTracker({
   function reset() {
     smoothed = null;
     lastEmit = -Infinity;
+    detector?.reset();
   }
 
   /**
    * @param {any} faceBlendshapes MediaPipe 的 Classifications[]
    * @param {number} t_ms
    * @param {string} quality
-   * @param {{source?:any, box?:object}} [extras] 真实模型需要原图与脸框
-   * @returns {{t_ms:number, labels:{label_id:string, score:number}[], model_version:string, label_version?:string}|null}
+   * @param {{source?:any, box?:object, gaze?:object, head?:object}} [extras]
    */
   function update(faceBlendshapes, t_ms, quality = "good", extras = {}) {
     if (quality !== "good") return null;
+
+    const map = blendshapeMap(faceBlendshapes);
+    // 事件每帧都跑（事件需要连续帧才能定起止），但输出仍按 intervalMs 节流
+    const fired = detector ? detector.update({ map, gaze: extras.gaze ?? null, head: extras.head ?? null, t_ms }) : [];
     if (!(t_ms - lastEmit >= intervalMs)) return null;
+
     const scores = active.predict({ blendshapes: faceBlendshapes, t_ms, quality, ...extras });
     if (!Array.isArray(scores) || scores.length === 0) return null;
 
@@ -131,7 +146,6 @@ export function createEmotionTracker({
         smooth * (smoothed[id] ?? score) + (1 - smooth) * score,
       ]));
 
-    // 顺序以分类器声明的标签表为准，确保与训练侧 label_order 一致
     const sorted = labelIds
       .filter((id) => smoothed[id] !== undefined)
       .map((label_id) => ({ label_id, score: smoothed[label_id] }))
@@ -139,16 +153,35 @@ export function createEmotionTracker({
     if (sorted.length === 0) return null;
 
     const top = sorted[0];
-    // 非中性标签低于阈值时宁可不发，面板显示"没有明确表情"，
-    // 而不是编一个标签；这条对规则版与真实模型同样适用。
-    if (top.label_id !== "neutral" && top.score < minScore) return null;
+    const weak = top.label_id !== "neutral" && top.score < minScore;
+    const affectResult = affect ? estimateAffect(map) : null;
+
     lastEmit = t_ms;
     return {
       t_ms,
-      labels: sorted.filter((item) => item.score >= 0.05).slice(0, 3),
+      // 弱证据时不编标签：labels 空，emission_status 标 unknown（"没看清"是合法输出）
+      labels: weak ? [] : sorted.filter((item) => item.score >= 0.05).slice(0, 3),
       model_version: active.modelVersion,
-      // 只用于本地校验与调试展示；契约的 model_result 没有这个字段
       label_version: active.labelVersion ?? undefined,
+      emission_status: weak ? "unknown" : "ok",
+      // FR1 的过程量
+      regions: regionStats(map),
+      asym: asymmetry(map),
+      intensity: intensity(map, baseline),
+      blink: blinkStats(map),
+      // FR2：动作直算的效价/唤醒 + 与标签的一致性（只报告矛盾，不互相修正）
+      affect: affectResult
+        ? {
+          ...affectResult,
+          source: affectResult.source ?? AFFECT_SOURCE,
+          ...(consistency && !weak && sorted.length
+            ? { consistency: checkConsistency(affectResult, sorted, { minScore }) }
+            : {}),
+        }
+        : undefined,
+      events: fired.length ? fired : undefined,
+      gaze: extras.gaze ?? undefined,
+      head: extras.head ?? undefined,
     };
   }
 

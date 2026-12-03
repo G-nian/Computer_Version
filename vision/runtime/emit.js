@@ -47,8 +47,18 @@ export function toVisionFrame(observation, context) {
   if (observation.labels !== undefined) frame.labels = observation.labels;
   if (observation.model_version !== undefined) frame.model_version = observation.model_version;
   if (observation.classification_status !== undefined) frame.classification_status = observation.classification_status;
+  // FR1/FR2 的过程量：契约升版前服务端会忽略这些字段，但本机链路与调试面板要用
+  for (const key of EXTENDED_KEYS) {
+    if (observation[key] !== undefined) frame[key] = observation[key];
+  }
   return assertVisionFrame(frame);
 }
+
+/** 过程量字段名（与服务端契约升版 proposal 保持一致）。 */
+export const EXTENDED_KEYS = [
+  "regions", "asym", "intensity", "affect", "events", "blink", "gaze", "head",
+  "emission_status", "label_version", "source",
+];
 
 /**
  * 与 tools/replay_contract.py 的校验规则保持一致，提前在浏览器里报错，
@@ -78,11 +88,34 @@ export function assertVisionFrame(frame) {
     if (typeof frame.model_version !== "string" || frame.model_version.length === 0) {
       fail("model_result 必须带非空 model_version");
     }
-    if (!Array.isArray(frame.labels) || frame.labels.length === 0) fail("model_result 必须带非空 labels");
-    for (const item of frame.labels) {
+    // 弱证据时允许 labels 为空，但必须显式声明 emission_status="unknown"（"没看清"是合法输出）
+    const weak = frame.emission_status === "unknown";
+    if (weak) {
+      if (!Array.isArray(frame.labels)) fail("emission_status=unknown 时 labels 必须是数组（可为空）");
+    } else if (!Array.isArray(frame.labels) || frame.labels.length === 0) {
+      fail("model_result 必须带非空 labels（或用 emission_status=unknown 明确表示没看清）");
+    }
+    for (const item of frame.labels ?? []) {
       if (typeof item.label_id !== "string" || item.label_id.length === 0) fail("labels[].label_id 不能为空");
       if (!Number.isFinite(item.score) || item.score < 0 || item.score > 1) fail("labels[].score 必须在 0..1");
     }
+    if (frame.emission_status !== undefined && !["ok", "unknown"].includes(frame.emission_status)) {
+      fail("emission_status 只能取 ok 或 unknown");
+    }
+    if (frame.affect !== undefined) {
+      const affect = frame.affect;
+      if (!Number.isFinite(affect.valence) || affect.valence < -1 || affect.valence > 1) {
+        fail("affect.valence 必须在 -1..1");
+      }
+      if (!Number.isFinite(affect.arousal) || affect.arousal < 0 || affect.arousal > 1) {
+        fail("affect.arousal 必须在 0..1");
+      }
+      if (!Number.isFinite(affect.confidence) || affect.confidence < 0 || affect.confidence > 1) {
+        fail("affect.confidence 必须在 0..1");
+      }
+      if (typeof affect.source !== "string" || !affect.source) fail("affect 必须带 source");
+    }
+    if (frame.events !== undefined && !Array.isArray(frame.events)) fail("events 必须是数组");
   }
   return frame;
 }

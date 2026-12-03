@@ -210,6 +210,33 @@ cd ..
 - 24 段标注片段本身：属于实验素材，不在代码里。
 
 
+
+## 过程量字段（FR1 / FR2）
+
+emotion.js 已拆成三个纯逻辑模块（emotion/features.js、ffect.js、events.js），
+薄壳保持不变，createEmotionTracker 的返回值多了这些字段：
+
+| 字段 | 含义 | 来源 |
+| --- | --- | --- |
+| 
+egions | 眉 / 眼 / 口鼻 / 下颌的均值与峰值 | 52 维 blendshape 聚合 |
+| sym | 眉 / 嘴 / 脸颊的左右差 |L−R| | 成对动作单元 |
+| intensity | 相对个人基线的 0–1 强度（用区域峰值，避免被 5 个点稀释） | features.js |
+| ffect | alence(-1..1) / arousal(0..1) / confidence / source / evidence / consistency | **动作直算**，不从标签反推 |
+| events | row_flash / smile_onset / lip_press / gaze_aversion / nod / head_turn / blink，各带 start_ms / peak_ms / end_ms / duration_ms | events.js |
+| link | 左右眨眼水平与是否单眼 | features.js |
+| emission_status | ok / unknown；**unknown 表示没看清，此时 labels 为空、调用方不发 model_result** | tracker |
+
+三条约定：
+
+1. **事件在持续满 minMs 后才对外宣布 start**（80–200 ms，仍在 300 ms 预算内），
+   单帧噪声不会产生有头无尾的事件；
+2. **ffect 与标签只做一致性检查**（ffect.consistency 报告 agree/conflict），不互相修正——
+   文档明确说由标签反推效价是循环论证；
+3. **契约尚未升版**：这些字段随 model_result 一起发出，但 pp/transport.py 目前只取
+   event/quality/at 与 labels[:8]，会忽略它们。等陈尧武升版后即可贯通；
+   emit.js 已放宽校验（extended fields），	ools/replay_contract.py 仍只按 v1 校验。
+
 ## 表情分类器（可注入）
 
 现在默认是**规则版**：MediaPipe 的 52 个 blendshape → FER+ 八类，model_version=blendshape-au-v1。

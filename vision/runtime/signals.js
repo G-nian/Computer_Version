@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 纯逻辑：MediaPipe Face Landmarker 结果 → 可从单测验证的信号与事件。
  *
  * 约束来源：
@@ -495,7 +495,13 @@ export function createSignalTracker(options = {}) {
    * 扩类分类器给出结果时调用（郭子毅的 predict.py 或浏览器端分类器）。
    * labels 必须非空，model_version 必须来自权重包清单。
    */
-  function pushModelResult({ t_ms, labels, model_version, quality = "good", classification_status }) {
+  /** 过程量字段（FR1/FR2）：随 model_result 一起下发，契约未升版前由服务端忽略 */
+  const EXTENDED_KEYS = [
+    "regions", "asym", "intensity", "affect", "events", "blink", "gaze", "head",
+    "emission_status", "label_version", "source",
+  ];
+
+  function pushModelResult({ t_ms, labels, model_version, quality = "good", classification_status, ...rest }) {
     if (!Array.isArray(labels) || labels.length === 0) {
       throw new Error("model_result requires non-empty labels");
     }
@@ -517,6 +523,8 @@ export function createSignalTracker(options = {}) {
       labels: labels.map(({ label_id, score }) => ({ label_id, score })),
       model_version,
       ...(classification_status === undefined ? {} : { classification_status }),
+      // 过程量：只带调用方真的给了的字段，避免无意义地撑大每一帧
+      ...Object.fromEntries(EXTENDED_KEYS.filter((key) => rest[key] !== undefined).map((key) => [key, rest[key]])),
     };
   }
 

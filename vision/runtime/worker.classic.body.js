@@ -152,13 +152,31 @@ self.onmessage = async function (event) {
       visionPipeline.feed(frame);
       if (visionEmotion && frame.blendshapes) {
         var snapshot = visionPipeline.debug();
-        var model = visionEmotion.update(frame.blendshapes, tMs, snapshot.quality);
-        if (model) visionPipeline.pushModelResult({
-          t_ms: model.t_ms,
-          labels: model.labels,
-          model_version: model.model_version,
-          quality: snapshot.quality,
+        var head = null;
+        try { head = headPose(face); } catch (e) { head = null; }
+        var gaze = null;
+        try { gaze = eyeGaze(face); } catch (e) { gaze = null; }
+        var model = visionEmotion.update(frame.blendshapes, tMs, snapshot.quality, {
+          gaze: gaze,
+          head: head,
         });
+        // 弱证据不发 model_result（labels 必须非空；未知结果不触发分类反馈）
+        if (model && model.labels && model.labels.length > 0) {
+          var payload = {
+            t_ms: model.t_ms,
+            labels: model.labels,
+            model_version: model.model_version,
+            quality: snapshot.quality,
+          };
+          var extended = [
+            "regions", "asym", "intensity", "affect", "events", "blink", "gaze", "head",
+            "emission_status", "label_version", "source",
+          ];
+          for (var i = 0; i < extended.length; i++) {
+            if (model[extended[i]] !== undefined) payload[extended[i]] = model[extended[i]];
+          }
+          visionPipeline.pushModelResult(payload);
+        }
       }
       // M4：页面开了调试面板时才回传判据快照
       if (visionConfig && visionConfig.debug) {

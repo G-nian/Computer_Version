@@ -93,6 +93,8 @@ node vision/tools/build_worker.mjs
 
 | 表情分类器可注入（接郭子毅权重） | 进行中 | emotion-model.js 提供 validateBundle + createOnnxClassifier；preprocess.js 对齐训练规格并有跨语言测试；真实权重未到，ONNX 运行时由页面注入 |
 
+| FR1/FR2 过程量（区域/左右差/强度/事件/效价） | 进行中 | 第 1 步完成：emotion 拆 features/affect/events 三模块，返回值新增 regions/asym/intensity/affect/events/blink/emission_status；worker 已重生成 |
+
 ## 还没做完
 
 - **24 段标注对照**（W5/W7）：素材、标注流程、指标脚本都就绪，缺陈尧武集成层的

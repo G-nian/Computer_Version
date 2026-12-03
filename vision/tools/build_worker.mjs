@@ -24,11 +24,17 @@ function toClassic(file) {
 }
 
 const parts = [
-  "/** 生成文件：不要直接编辑。源文件是 signals.js + calibrate.js + emotion.js + pipeline.js + worker.classic.body.js */",
+  "/** 生成文件：不要直接编辑。源文件是 signals.js + calibrate.js + emotion/*.js + emotion.js + pipeline.js + worker.classic.body.js */",
   "/* eslint-disable */",
   toClassic("signals.js"),
   "",
   toClassic("calibrate.js"),
+  "",
+  toClassic("emotion/features.js"),
+  "",
+  toClassic("emotion/affect.js"),
+  "",
+  toClassic("emotion/events.js"),
   "",
   toClassic("emotion.js"),
   "",

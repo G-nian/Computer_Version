@@ -1,6 +1,6 @@
-/** 生成文件：不要直接编辑。源文件是 signals.js + calibrate.js + emotion.js + pipeline.js + worker.classic.body.js */
+/** 生成文件：不要直接编辑。源文件是 signals.js + calibrate.js + emotion/*.js + emotion.js + pipeline.js + worker.classic.body.js */
 /* eslint-disable */
-﻿/**
+/**
  * 纯逻辑：MediaPipe Face Landmarker 结果 → 可从单测验证的信号与事件。
  *
  * 约束来源：
@@ -497,7 +497,13 @@ function createSignalTracker(options = {}) {
    * 扩类分类器给出结果时调用（郭子毅的 predict.py 或浏览器端分类器）。
    * labels 必须非空，model_version 必须来自权重包清单。
    */
-  function pushModelResult({ t_ms, labels, model_version, quality = "good", classification_status }) {
+  /** 过程量字段（FR1/FR2）：随 model_result 一起下发，契约未升版前由服务端忽略 */
+  const EXTENDED_KEYS = [
+    "regions", "asym", "intensity", "affect", "events", "blink", "gaze", "head",
+    "emission_status", "label_version", "source",
+  ];
+
+  function pushModelResult({ t_ms, labels, model_version, quality = "good", classification_status, ...rest }) {
     if (!Array.isArray(labels) || labels.length === 0) {
       throw new Error("model_result requires non-empty labels");
     }
@@ -519,6 +525,8 @@ function createSignalTracker(options = {}) {
       labels: labels.map(({ label_id, score }) => ({ label_id, score })),
       model_version,
       ...(classification_status === undefined ? {} : { classification_status }),
+      // 过程量：只带调用方真的给了的字段，避免无意义地撑大每一帧
+      ...Object.fromEntries(EXTENDED_KEYS.filter((key) => rest[key] !== undefined).map((key) => [key, rest[key]])),
     };
   }
 
@@ -704,20 +712,383 @@ function round3(value) {
 }
 
 /**
- * 表情八类输出：MediaPipe 的 52 个 ARKit 风格 blendshape → FER+ 八类概率。
+ * 面部动作特征：52 维 blendshape → 区域聚合 / 左右差 / 强度。
  *
- * 为什么先做规则版：
- *   vision/training 目前只有 fixture（manifest 写明 "No trained facial-expression
- *   weights are available"），现场不能拿假权重冒充分类器。MediaPipe 已经给出
- *   眼、眉、嘴、鼻的动作单元强度，可以先把「动作单元 → 八类」的规则链路跑通，
- *   让面板和对话真正收到 model_result；郭子毅交付真权重后，只需把这里换成
- *   ONNX/XGBoost 推理，事件字段和下游完全不变。
+ * 对应 FR1（文档《一周技术路线与验收方案》§0.3）：
+ *   "浏览器内实时提取面部动作（12–15 Hz），输出区域、左右差、强度、事件、个人基线"
  *
- * 因此 model_version 固定为 blendshape-au-v1，绝不写成训练模型的名字。
- * 标签 id 与 vision/training/labels.json、web/avatar-preview/vision-panel.mjs 一致。
- *
- * 本文件不引用 DOM，可在 Node 里直接跑 `node --test`。
+ * 设计原则：
+ *   - **原始 52 维不丢**：调用方拿到 features 后仍可拿到 map 原件；
+ *   - 只做"过程量"，不做情绪结论；结论归 affect.js；
+ *   - 纯函数、不碰 DOM，可在 Node 里单测，也能拼进 classic worker。
  */
+
+
+/** 四个区域到 blendshape 的映射（按 FACS 动作单元分组）。 */
+const REGIONS = {
+  brow: ["browInnerUp", "browDownLeft", "browDownRight", "browOuterUpLeft", "browOuterUpRight"],
+  eye: ["eyeBlinkLeft", "eyeBlinkRight", "eyeWideLeft", "eyeWideRight", "eyeSquintLeft", "eyeSquintRight"],
+  mouth: [
+    "jawOpen", "mouthClose", "mouthSmileLeft", "mouthSmileRight", "mouthPucker", "mouthFunnel",
+    "mouthStretchLeft", "mouthStretchRight", "mouthUpperUpLeft", "mouthUpperUpRight",
+    "mouthLowerDownLeft", "mouthLowerDownRight", "mouthPressLeft", "mouthPressRight",
+  ],
+  jaw: ["jawForward", "jawLeft", "jawRight"],
+};
+
+/** 左右成对的动作单元，用于算不对称。 */
+const LEFT_RIGHT_PAIRS = {
+  brow: ["browDownLeft", "browDownRight"],
+  brow_outer: ["browOuterUpLeft", "browOuterUpRight"],
+  smile: ["mouthSmileLeft", "mouthSmileRight"],
+  dimple: ["mouthDimpleLeft", "mouthDimpleRight"],
+  frown: ["mouthFrownLeft", "mouthFrownRight"],
+  cheek: ["cheekSquintLeft", "cheekSquintRight"],
+  squint: ["eyeSquintLeft", "eyeSquintRight"],
+  blink: ["eyeBlinkLeft", "eyeBlinkRight"],
+};
+
+const avg = (values) => (values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0);
+
+/** 一对左右动作单元 → {left, right, mean, diff}。 */
+function pairStats(map, pair) {
+  const left = map[pair[0]] ?? 0;
+  const right = map[pair[1]] ?? 0;
+  return { left: round3(left), right: round3(right), mean: round3((left + right) / 2), diff: round3(Math.abs(left - right)) };
+}
+
+/** 四个区域的均值与峰值。峰值用 95% 分位近似（避免单帧尖峰主导）。 */
+function regionStats(map) {
+  const out = {};
+  for (const [name, keys] of Object.entries(REGIONS)) {
+    const values = keys.map((key) => map[key] ?? 0).sort((a, b) => a - b);
+    const peakIndex = Math.min(values.length - 1, Math.floor(values.length * 0.95));
+    out[name] = { mean: round3(avg(values)), peak: round3(values[peakIndex] ?? 0) };
+  }
+  return out;
+}
+
+/** 左右差：眉、嘴、脸颊（文档要求的三个可解释对照）。 */
+function asymmetry(map) {
+  return {
+    brow: pairStats(map, LEFT_RIGHT_PAIRS.brow).diff,
+    mouth: pairStats(map, LEFT_RIGHT_PAIRS.smile).diff,
+    cheek: pairStats(map, LEFT_RIGHT_PAIRS.cheek).diff,
+  };
+}
+
+/**
+ * 相对个人基线的"动作强度"：0 = 与静息一致，1 = 明显抬起。
+ * 分母取 max(0.15, 1 − baseline)，避免 baseline 接近 1 时被放大。
+ */
+function motion(value, baseline = 0) {
+  const base = clamp01(baseline);
+  return clamp01((value - base) / Math.max(0.15, 1 - base));
+}
+
+/**
+ * 区域强度（0–1）。用**区域峰值**而不是均值：一个强动作单元在 5 个关键点里只占 1/5，
+ * 取均值会把"明显抬眉"稀释成 0.18，无法反映强度。均值仍保留在 regions 里供解释。
+ *
+ * baseline 可以是：
+ *   - null：用默认静息先验（各区域 0.05）；
+ *   - {brow:{mean,peak}, ...}：来自 calibrate.js 的 52 维基线聚合。
+ */
+function intensity(map, baseline = null) {
+  const regions = regionStats(map);
+  const perRegion = {};
+  let total = 0;
+  for (const name of Object.keys(regions)) {
+    const base = baseline?.[name]?.peak ?? baseline?.[name]?.mean ?? baseline?.[name] ?? 0.05;
+    perRegion[name] = round3(motion(regions[name].peak, base));
+    total += perRegion[name];
+  }
+  return { overall: round3(total / Object.keys(regions).length), perRegion };
+}
+
+/** 眨眼：取左右均值，同时给出左右是否分开（单眼眨是重要线索）。 */
+function blinkStats(map) {
+  const pair = pairStats(map, LEFT_RIGHT_PAIRS.blink);
+  return { level: pair.mean, left: pair.left, right: pair.right, unilateral: pair.diff > 0.25 };
+}
+
+function round3(value) {
+  return Math.round(value * 1000) / 1000;
+}
+
+/**
+ * 效价 / 唤醒度：**由面部动作直接估计**，不从八类标签反推。
+ *
+ * 对应 FR2（文档 §0.3）：
+ *   "效价/唤醒度由动作直接估计，带来源与置信度，不再由标签反推"
+ * 文档 §8 决策记录把"由八类标签反推"点名为循环论证，信息量为零，这里必须绕开。
+ *
+ * 依据（公开方法，非训练）：Russell 环形模型的二维表述 + FACS 动作组合的经验映射。
+ * 这是**过程量**，不是诊断，也不声称"读懂情绪"；低证据时给低置信度，调用方据此不硬猜。
+ */
+
+
+/** 来源标记：告诉下游这是"动作直算"，不是标签反推，也不是训练模型。 */
+const AFFECT_SOURCE = "blendshape-au-v2";
+
+/** 各动作单元对正/负效价的权重（经验值，可在标定时调）。 */
+const POSITIVE = [
+  ["mouthSmileLeft", 0.5],
+  ["mouthSmileRight", 0.5],
+  ["mouthDimpleLeft", 0.25],
+  ["mouthDimpleRight", 0.25],
+  ["cheekSquintLeft", 0.15],
+  ["cheekSquintRight", 0.15],
+];
+
+const NEGATIVE = [
+  ["browInnerUp", 0.6],
+  ["mouthFrownLeft", 0.4],
+  ["mouthFrownRight", 0.4],
+  ["noseSneerLeft", 0.25],
+  ["noseSneerRight", 0.25],
+  ["mouthPressLeft", 0.2],
+  ["mouthPressRight", 0.2],
+];
+
+const AROUSAL = [
+  ["jawOpen", 0.5],
+  ["eyeWideLeft", 0.2],
+  ["eyeWideRight", 0.2],
+  ["browOuterUpLeft", 0.15],
+  ["browOuterUpRight", 0.15],
+  ["mouthStretchLeft", 0.15],
+  ["mouthStretchRight", 0.15],
+];
+
+function weighted(map, table) {
+  return table.reduce((sum, [key, weight]) => sum + (map[key] ?? 0) * weight, 0);
+}
+
+function topEvidence(map, table, limit = 2) {
+  return table
+    .map(([key, weight]) => ({ key, contribution: round3((map[key] ?? 0) * weight) }))
+    .filter((item) => item.contribution > 0.01)
+    .sort((a, b) => b.contribution - a.contribution)
+    .slice(0, limit);
+}
+
+/**
+ * @param {Record<string, number>} map blendshapeMap() 的结果
+ * @returns {{valence:number, arousal:number, confidence:number, source:string, evidence:object[]}}
+ *   valence ∈ [-1,1]（负=不悦，正=愉悦）；arousal ∈ [0,1]；confidence ∈ [0,1]
+ */
+function estimateAffect(map) {
+  const positive = weighted(map, POSITIVE);
+  const negative = weighted(map, NEGATIVE);
+  const arousalRaw = weighted(map, AROUSAL);
+
+  // 分母加 0.25 是"静息下限"：面部完全不动时也把比值压到接近 0，而不是放大噪声
+  const evidence = positive + negative;
+  const valence = clamp(-1, 1, (positive - negative) / Math.max(0.25, evidence + 0.25));
+  const arousal = clamp01(arousalRaw);
+
+  // 置信度 = 证据强度（0.1 起步，避免"完全无表情"被判成高置信的中性）
+  const confidence = round3(clamp01(0.1 + 0.9 * Math.min(1, evidence + arousalRaw)));
+
+  return {
+    valence: round3(valence),
+    arousal: round3(arousal),
+    confidence,
+    source: AFFECT_SOURCE,
+    evidence: [
+      ...topEvidence(map, POSITIVE).map((item) => ({ ...item, side: "positive" })),
+      ...topEvidence(map, NEGATIVE).map((item) => ({ ...item, side: "negative" })),
+    ].slice(0, 3),
+  };
+}
+
+/**
+ * 一致性检查：动作直算的效价 vs 分类器给出的八类标签。
+ * 只用于**报告矛盾**（答辩可展示），不用任何一方去"修正"另一方。
+ */
+function checkConsistency(affect, labels = [], { minScore = 0.4 } = {}) {
+  const top = Array.isArray(labels) ? labels[0] : null;
+  if (!top || top.score < minScore) return { status: "no_label", detail: "没有足够强的标签可对照" };
+
+  const positiveLabels = new Set(["happiness"]);
+  const negativeLabels = new Set(["sadness", "anger", "disgust", "fear", "contempt"]);
+  const expected = positiveLabels.has(top.label_id) ? 1 : negativeLabels.has(top.label_id) ? -1 : 0;
+  if (expected === 0) return { status: "neutral_label", detail: `标签 ${top.label_id} 不含效价方向` };
+
+  const sign = Math.sign(affect.valence);
+  if (sign === 0) return { status: "no_evidence", detail: "动作直算的效价接近 0" };
+  return sign === expected
+    ? { status: "agree", detail: `标签 ${top.label_id} 与动作直算同向` }
+    : { status: "conflict", detail: `标签 ${top.label_id} 与动作直算方向相反（valence=${affect.valence}）` };
+}
+
+function clamp(low, high, value) {
+  return Math.min(high, Math.max(low, value));
+}
+
+function round3(value) {
+  return Math.round(value * 1000) / 1000;
+}
+
+/**
+ * 动作事件检测：把连续的动作强度变成「有起止的事件」。
+ *
+ * 对应 FR1 的"事件"与基线验收："事件 P95 ≤ 300 ms、起止延迟可测"。
+ * 每个事件都带 start / peak / end，供答辩链路展示"哪个动作 → 哪条规则"。
+ *
+ * 纯逻辑、无 DOM；可在 Node 里用帧序列单测，也能拼进 classic worker。
+ */
+
+/** 事件类型（与文档 4.1 的 events 列表一致）。 */
+const EVENT_KINDS = [
+  "brow_flash",
+  "smile_onset",
+  "lip_press",
+  "gaze_aversion",
+  "nod",
+  "head_turn",
+  "blink",
+];
+
+/**
+ * 阈值：on 起判、off 释放；minMs 是"至少持续多久才算一个事件"（防单帧噪声）。
+ * 这些是初值，等 10 分钟录像回放标定后再冻结。
+ */
+const DEFAULT_EVENT_THRESHOLDS = {
+  brow_flash: { on: 0.34, off: 0.18, minMs: 80 },
+  smile_onset: { on: 0.3, off: 0.15, minMs: 120 },
+  lip_press: { on: 0.28, off: 0.14, minMs: 120 },
+  gaze_aversion: { on: 0.6, off: 0.4, minMs: 200 },
+  nod: { on: 0.3, off: 0.15, minMs: 100 },
+  head_turn: { on: 0.42, off: 0.26, minMs: 120 },
+  blink: { on: 0.5, off: 0.25, minMs: 40 },
+};
+
+/** 单个事件最长持续多久（防止一路开着不关，把 active 表涨满）。 */
+const MAX_ACTIVE_MS = 4000;
+
+function valueOf(kind, { map, gaze, head }) {
+  const m = map ?? {};
+  switch (kind) {
+    case "brow_flash":
+      return 0.7 * (m.browInnerUp ?? 0) + 0.3 * (((m.browOuterUpLeft ?? 0) + (m.browOuterUpRight ?? 0)) / 2);
+    case "smile_onset":
+      return ((m.mouthSmileLeft ?? 0) + (m.mouthSmileRight ?? 0)) / 2;
+    case "lip_press":
+      return ((m.mouthPressLeft ?? 0) + (m.mouthPressRight ?? 0)) / 2;
+    case "gaze_aversion":
+      return gaze && Number.isFinite(gaze.gazeX) ? Math.abs(gaze.gazeX) : 0;
+    case "nod":
+      return head && Number.isFinite(head.pitch) ? Math.abs(head.pitch) : 0;
+    case "head_turn":
+      return head && Number.isFinite(head.yaw) ? Math.abs(head.yaw) : 0;
+    case "blink":
+      return ((m.eyeBlinkLeft ?? 0) + (m.eyeBlinkRight ?? 0)) / 2;
+    default:
+      return 0;
+  }
+}
+
+/**
+ * @param {{thresholds?:object}} [options]
+ * @returns {{update:({map,gaze,head,t_ms})=>object[], reset:()=>void, activeKinds:()=>string[]}}
+ */
+function createEventDetector({ thresholds = {} } = {}) {
+  const limits = { ...DEFAULT_EVENT_THRESHOLDS, ...thresholds };
+  const active = new Map();
+
+  function reset() {
+    active.clear();
+  }
+
+  function update({ map, gaze = null, head = null, t_ms } = {}) {
+    const events = [];
+    for (const kind of EVENT_KINDS) {
+      const limit = limits[kind];
+      if (!limit) continue;
+      const value = round3(valueOf(kind, { map, gaze, head }));
+      const current = active.get(kind);
+
+      if (!current) {
+        if (value >= limit.on) {
+          active.set(kind, {
+            kind,
+            state: "pending",
+            // start_ms 记真实起止（首个超阈帧），但**持续满 minMs 才对外宣布**，
+            // 避免单帧噪声发出一个有头无尾的事件
+            start_ms: t_ms,
+            peak_ms: t_ms,
+            peak_value: value,
+            end_ms: null,
+            announced: false,
+          });
+        }
+        continue;
+      }
+
+      // 已激活：更新峰值 / 判断结束
+      if (value > current.peak_value) {
+        current.peak_value = value;
+        current.peak_ms = t_ms;
+      }
+
+      if (value <= limit.off) {
+        const duration = t_ms - current.start_ms;
+        if (current.announced && duration >= limit.minMs) {
+          events.push(...[stripInternal({ ...current, state: "end", end_ms: t_ms, duration_ms: duration })]);
+        }
+        // 未宣布过（不足 minMs）视为噪声：直接丢弃，不产生任何事件
+        active.delete(kind);
+        continue;
+      }
+
+      if (!current.announced && t_ms - current.start_ms >= limit.minMs) {
+        current.announced = true;
+        events.push(stripInternal({ ...current, state: "start" }));
+      }
+
+      if (t_ms - current.start_ms >= MAX_ACTIVE_MS) {
+        const duration = t_ms - current.start_ms;
+        if (current.announced) {
+          events.push(stripInternal({ ...current, state: "end", end_ms: t_ms, duration_ms: duration, truncated: true }));
+        }
+        active.delete(kind);
+      }
+    }
+    return events;
+  }
+
+  return { update, reset, activeKinds: () => Array.from(active.keys()) };
+}
+
+function round3(value) {
+  return Math.round(value * 1000) / 1000;
+}
+
+/** 对外事件里不要暴露内部状态字段。 */
+function stripInternal(event) {
+  const { announced, ...rest } = event;
+  return rest;
+}
+
+/**
+ * 表情输出：MediaPipe 的 52 个 ARKit 风格 blendshape → 标签 + 过程量。
+ *
+ * 结构（按《一周技术路线与验收方案》4.7「emotion.js 拆成三个文件」）：
+ *   emotion/features.js  52 维 → 区域聚合 / 左右差 / 强度 / 眨眼
+ *   emotion/affect.js    动作直算 效价·唤醒（不从标签反推）+ 一致性检查
+ *   emotion/events.js    动作事件的生命周期（start / peak / end）
+ *   本文件               薄壳：节流 + EMA + 组装，保持 createEmotionTracker 接口不变
+ *
+ * 标签仍来自规则版（blendshape-au-v1）：训练侧目前只有 fixture，不能拿假权重冒充模型。
+ * 郭子毅交付真权重后，通过 classifier 注入替换（见 emotion-model.js），本文件不用改。
+ *
+ * 本文件必须只依赖 signals.js 与 emotion/ 下的纯逻辑——它会被拼进 classic worker。
+ */
+
+
+
 
 
 const EMOTION_MODEL_VERSION = "blendshape-au-v1";
@@ -785,18 +1156,25 @@ function scoreEmotions(faceBlendshapes) {
 }
 
 /**
- * 连续帧的节流 + EMA。模型结果上限 4 Hz；同一 2 秒窗口内标签抖动明显时，
- * 分数会先被平滑掉，不会一帧一个标签刷进对话。
+ * 连续帧的节流 + EMA，并在同一结果里附带过程量。
  *
- * `classifier` 可注入：默认是规则版（blendshape → 八类），传入真实模型分类器
- * （见 emotion-model.js 的 createOnnxClassifier）即可整体替换，事件字段不变。
- * 注意：本文件必须保持"只依赖 signals.js"，因为它会被拼进 classic worker。
+ * `classifier` 可注入（真实模型见 emotion-model.js）；默认规则版。
+ * `baseline` 是 calibrate.js 采到的 52 维个人基线聚合（按区域均值），用于算强度。
+ *
+ * @returns {{t_ms:number, labels:object[], model_version:string, label_version?:string,
+ *   regions?:object, asym?:object, intensity?:object, affect?:object,
+ *   events?:object[], blink?:object, gaze?:object, head?:object,
+ *   emission_status:string, consistency?:object}|null}
  */
 function createEmotionTracker({
   intervalMs = 250,
   smooth = 0.35,
   minScore = 0.4,
   classifier = null,
+  baseline = null,
+  affect = true,
+  events = true,
+  consistency = true,
 } = {}) {
   const active = classifier ?? {
     modelVersion: EMOTION_MODEL_VERSION,
@@ -805,6 +1183,7 @@ function createEmotionTracker({
     predict: ({ blendshapes }) => scoreEmotions(blendshapes),
   };
   const labelIds = active.labelIds ?? EMOTION_LABEL_IDS;
+  const detector = events ? createEventDetector() : null;
 
   let smoothed = null;
   let lastEmit = -Infinity;
@@ -812,18 +1191,23 @@ function createEmotionTracker({
   function reset() {
     smoothed = null;
     lastEmit = -Infinity;
+    detector?.reset();
   }
 
   /**
    * @param {any} faceBlendshapes MediaPipe 的 Classifications[]
    * @param {number} t_ms
    * @param {string} quality
-   * @param {{source?:any, box?:object}} [extras] 真实模型需要原图与脸框
-   * @returns {{t_ms:number, labels:{label_id:string, score:number}[], model_version:string, label_version?:string}|null}
+   * @param {{source?:any, box?:object, gaze?:object, head?:object}} [extras]
    */
   function update(faceBlendshapes, t_ms, quality = "good", extras = {}) {
     if (quality !== "good") return null;
+
+    const map = blendshapeMap(faceBlendshapes);
+    // 事件每帧都跑（事件需要连续帧才能定起止），但输出仍按 intervalMs 节流
+    const fired = detector ? detector.update({ map, gaze: extras.gaze ?? null, head: extras.head ?? null, t_ms }) : [];
     if (!(t_ms - lastEmit >= intervalMs)) return null;
+
     const scores = active.predict({ blendshapes: faceBlendshapes, t_ms, quality, ...extras });
     if (!Array.isArray(scores) || scores.length === 0) return null;
 
@@ -835,7 +1219,6 @@ function createEmotionTracker({
         smooth * (smoothed[id] ?? score) + (1 - smooth) * score,
       ]));
 
-    // 顺序以分类器声明的标签表为准，确保与训练侧 label_order 一致
     const sorted = labelIds
       .filter((id) => smoothed[id] !== undefined)
       .map((label_id) => ({ label_id, score: smoothed[label_id] }))
@@ -843,16 +1226,35 @@ function createEmotionTracker({
     if (sorted.length === 0) return null;
 
     const top = sorted[0];
-    // 非中性标签低于阈值时宁可不发，面板显示"没有明确表情"，
-    // 而不是编一个标签；这条对规则版与真实模型同样适用。
-    if (top.label_id !== "neutral" && top.score < minScore) return null;
+    const weak = top.label_id !== "neutral" && top.score < minScore;
+    const affectResult = affect ? estimateAffect(map) : null;
+
     lastEmit = t_ms;
     return {
       t_ms,
-      labels: sorted.filter((item) => item.score >= 0.05).slice(0, 3),
+      // 弱证据时不编标签：labels 空，emission_status 标 unknown（"没看清"是合法输出）
+      labels: weak ? [] : sorted.filter((item) => item.score >= 0.05).slice(0, 3),
       model_version: active.modelVersion,
-      // 只用于本地校验与调试展示；契约的 model_result 没有这个字段
       label_version: active.labelVersion ?? undefined,
+      emission_status: weak ? "unknown" : "ok",
+      // FR1 的过程量
+      regions: regionStats(map),
+      asym: asymmetry(map),
+      intensity: intensity(map, baseline),
+      blink: blinkStats(map),
+      // FR2：动作直算的效价/唤醒 + 与标签的一致性（只报告矛盾，不互相修正）
+      affect: affectResult
+        ? {
+          ...affectResult,
+          source: affectResult.source ?? AFFECT_SOURCE,
+          ...(consistency && !weak && sorted.length
+            ? { consistency: checkConsistency(affectResult, sorted, { minScore }) }
+            : {}),
+        }
+        : undefined,
+      events: fired.length ? fired : undefined,
+      gaze: extras.gaze ?? undefined,
+      head: extras.head ?? undefined,
     };
   }
 
@@ -1093,13 +1495,31 @@ self.onmessage = async function (event) {
       visionPipeline.feed(frame);
       if (visionEmotion && frame.blendshapes) {
         var snapshot = visionPipeline.debug();
-        var model = visionEmotion.update(frame.blendshapes, tMs, snapshot.quality);
-        if (model) visionPipeline.pushModelResult({
-          t_ms: model.t_ms,
-          labels: model.labels,
-          model_version: model.model_version,
-          quality: snapshot.quality,
+        var head = null;
+        try { head = headPose(face); } catch (e) { head = null; }
+        var gaze = null;
+        try { gaze = eyeGaze(face); } catch (e) { gaze = null; }
+        var model = visionEmotion.update(frame.blendshapes, tMs, snapshot.quality, {
+          gaze: gaze,
+          head: head,
         });
+        // 弱证据不发 model_result（labels 必须非空；未知结果不触发分类反馈）
+        if (model && model.labels && model.labels.length > 0) {
+          var payload = {
+            t_ms: model.t_ms,
+            labels: model.labels,
+            model_version: model.model_version,
+            quality: snapshot.quality,
+          };
+          var extended = [
+            "regions", "asym", "intensity", "affect", "events", "blink", "gaze", "head",
+            "emission_status", "label_version", "source",
+          ];
+          for (var i = 0; i < extended.length; i++) {
+            if (model[extended[i]] !== undefined) payload[extended[i]] = model[extended[i]];
+          }
+          visionPipeline.pushModelResult(payload);
+        }
       }
       // M4：页面开了调试面板时才回传判据快照
       if (visionConfig && visionConfig.debug) {

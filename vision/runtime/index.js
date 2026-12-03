@@ -16,7 +16,7 @@
  */
 
 import { createPipeline } from "./pipeline.js";
-import { faceBox } from "./signals.js";
+import { eyeGaze, faceBox, headPose } from "./signals.js";
 import { createEmotionTracker } from "./emotion.js";
 
 export const DEFAULT_OPTIONS = {
@@ -73,6 +73,8 @@ export const DEFAULT_OPTIONS = {
   /** 可注入的表情分类器（见 emotion-model.js）。null = 规则版。
    *  真实模型依赖 ESM 运行时，只能跑主线程（useWorker:false）。 */
   emotionClassifier: null,
+  /** 弱证据（emission_status=unknown）时的回调：不进 model_result，但可给调试面板/日志 */
+  onEmotion: null,
 };
 
 export async function startVision(videoElement, onObservation, options = {}) {
@@ -194,10 +196,18 @@ async function startOnMainThread(videoElement, onObservation, config, clock) {
       if (emotion && frame.blendshapes) {
         // 质量门槛用同一帧的判据：低光/人脸太小/偏头时不发表情标签。
         const snapshot = pipeline.debug();
-        // 真实模型需要原图与脸框；规则版会忽略这两个字段
-        const extras = face ? { source: videoElement, box: faceBox(face) } : {};
+        // 真实模型需要原图与脸框；规则版会忽略这两个字段。gaze/head 供 FR1 事件与过程量使用。
+        const extras = face
+          ? { source: videoElement, box: faceBox(face), gaze: eyeGaze(face), head: headPose(face) }
+          : {};
         const model = emotion.update(frame.blendshapes, frame.t_ms, snapshot.quality, extras);
-        if (model) pipeline.pushModelResult({ ...model, quality: snapshot.quality });
+        // 弱证据（emission_status=unknown）不发 model_result：契约要求 labels 非空，
+        // 文档也写明"未知结果不触发分类反馈"；过程量仍可通过 onDebug/onEmotion 观察。
+        if (model && model.labels && model.labels.length > 0) {
+          pipeline.pushModelResult({ ...model, quality: snapshot.quality });
+        } else if (model && config.onEmotion) {
+          config.onEmotion({ ...model, quality: snapshot.quality });
+        }
       }
     } catch (error) {
       // 单帧失败不终止循环：切后台/切设备时 MediaPipe 会短暂抛错

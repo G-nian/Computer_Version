@@ -55,4 +55,17 @@ if (leftover) {
   console.error("✗ 生成结果里还有 import/export，classic worker 会直接解析失败");
   process.exit(1);
 }
-console.log("✓ 无 import/export 残留");
+
+// 顶层 const/let 重复声明：classic 脚本会直接 SyntaxError，而且浏览器只在 worker 里报，
+// 页面表现为"打开摄像头后没有事件、也关不掉"。这里提前拦下。
+const declared = new Map();
+for (const match of out.matchAll(/^(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=/gm)) {
+  const name = match[1];
+  const line = out.slice(0, match.index).split("\n").length;
+  if (declared.has(name)) {
+    console.error(`✗ 顶层重复声明 ${name}：第 ${declared.get(name)} 行与第 ${line} 行（classic worker 会 SyntaxError）`);
+    process.exit(1);
+  }
+  declared.set(name, line);
+}
+console.log("✓ 无 import/export 残留，无重复顶层声明");

@@ -202,6 +202,7 @@
       const sessionId = new URLSearchParams(location.search).get("session") || "S-local-01";
       let seq = createSeqCounter(0);
       let stopVision = null;
+      let cameraAborted = false;
       let stream = null;
       let previewRaf = 0;
       const stages = [];
@@ -477,6 +478,7 @@
 
       startBtn.addEventListener("click", async () => {
         startBtn.disabled = true;
+        cameraAborted = false;
         const useWorker = modeEl.value === "worker";
         const delegate = delegateEl.value;
         statusEl.textContent = `正在加载模型（${useWorker ? "Worker" : "主线程"} / ${delegate}）…`;
@@ -494,6 +496,8 @@
           video.srcObject = stream;
           await video.play();
           startPreview();
+          // 模型还在加载时也允许先关摄像头，避免"点了打开却关不掉"
+          stopBtn.disabled = false;
           await listDevices();
           if (deviceId) deviceEl.value = deviceId;
 
@@ -582,6 +586,12 @@
             statusEl.textContent = "本地资产加载失败，改用 CDN 重试…";
             stopVision = await startVision(video, onObservation, baseOptions);
           }
+          if (cameraAborted) {
+            // 加载期间用户已经点了关闭：直接停掉，不要再把状态改回"运行中"
+            stopVision();
+            stopVision = null;
+            return;
+          }
           stopBtn.disabled = false;
           statusEl.textContent = `运行中 · ${useWorker ? "Worker" : "主线程"} / ${delegate}`;
           modeEl.disabled = true;
@@ -591,6 +601,7 @@
         } catch (error) {
           statusEl.textContent = "启动失败：" + error.message;
           startBtn.disabled = false;
+          stopBtn.disabled = true;
           stream?.getTracks().forEach((t) => t.stop());
           stream = null;
           syncClearButton();
@@ -598,6 +609,7 @@
       });
 
       stopBtn.addEventListener("click", () => {
+        cameraAborted = true;
         stopVision?.();
         stopVision = null;
         snapshotSample();

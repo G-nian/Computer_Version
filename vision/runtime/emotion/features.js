@@ -36,7 +36,7 @@ export const LEFT_RIGHT_PAIRS = {
   blink: ["eyeBlinkLeft", "eyeBlinkRight"],
 };
 
-const avg = (values) => (values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0);
+const meanOf = (values) => (values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0);
 
 /** 一对左右动作单元 → {left, right, mean, diff}。 */
 export function pairStats(map, pair) {
@@ -51,7 +51,7 @@ export function regionStats(map) {
   for (const [name, keys] of Object.entries(REGIONS)) {
     const values = keys.map((key) => map[key] ?? 0).sort((a, b) => a - b);
     const peakIndex = Math.min(values.length - 1, Math.floor(values.length * 0.95));
-    out[name] = { mean: round3(avg(values)), peak: round3(values[peakIndex] ?? 0) };
+    out[name] = { mean: round3(meanOf(values)), peak: round3(values[peakIndex] ?? 0) };
   }
   return out;
 }

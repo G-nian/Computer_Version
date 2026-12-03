@@ -50,8 +50,8 @@ export const DEFAULT_THRESHOLDS = {
   /** 连续多少帧超过 mouthOn 才认定"在动嘴"，压住单帧噪声 */
   mouthFramesToArm: 2,
   /** 头部偏航（弧度）超过它就算"转头/偏开" */
-  yawOn: 0.42,
-  yawOff: 0.28,
+  yawOn: 0.32,
+  yawOff: 0.16,
   /** 有效人脸面积占画面的下限 */
   minFaceRatio: 0.02,
   /** 亮度 0-255 的下限 */
@@ -74,6 +74,8 @@ export const DEFAULT_THRESHOLDS = {
   mouthFloorMax: 0.25,
   /** 转头连续超阈帧数（1 帧尖峰不算转头） */
   headFramesToArm: 2,
+  /** 从峰值回落多少算"这一轮转头结束"（不必精确回到零点） */
+  yawReArmDrop: 0.18,
   /** unavailable 的重复上报冷却：人脸检测抖动时不要刷屏 */
   unavailableCooldownMs: 1500,
   /** 人脸重新稳定这么久之后才允许再报一次 unavailable */
@@ -274,6 +276,8 @@ export function createSignalTracker(options = {}) {
   let mouthAbove = 0;
   let headTurned = false;
   let headAbove = 0;
+  // 本次转头过程中的偏航峰值：没完全回正时，靠"从峰值回落"重新武装
+  let headPeak = 0;
   // 这一轮转头是否已经发过事件：一直偏着头不能按冷却反复发
   let headEmitted = false;
   let yawOffset = 0;
@@ -350,6 +354,7 @@ export function createSignalTracker(options = {}) {
     headTurned = false;
     headAbove = 0;
     headEmitted = false;
+    headPeak = 0;
   }
 
   function reset() {
@@ -456,14 +461,24 @@ export function createSignalTracker(options = {}) {
     if (!headTurned) {
       if (yaw >= thresholds.yawOn) {
         headAbove += 1;
-        if (headAbove >= thresholds.headFramesToArm) headTurned = true;
+        if (headAbove >= thresholds.headFramesToArm) {
+          headTurned = true;
+          headPeak = yaw;
+        }
       } else {
         headAbove = 0;
       }
-    } else if (yaw <= thresholds.yawOff) {
-      headTurned = false;
-      headAbove = 0;
-      headEmitted = false;
+    } else {
+      if (yaw > headPeak) headPeak = yaw;
+      // 回正到释放阈值以下，或从峰值明显回落（人转头后常常不会精确回到零点），都算这一轮结束
+      const backToCenter = yaw <= thresholds.yawOff;
+      const swungBack = headPeak - yaw >= thresholds.yawReArmDrop;
+      if (backToCenter || swungBack) {
+        headTurned = false;
+        headAbove = 0;
+        headEmitted = false;
+        headPeak = 0;
+      }
     }
 
     // M4：每帧都更新调试快照（含命中的具体依据），与是否发事件无关
@@ -475,6 +490,8 @@ export function createSignalTracker(options = {}) {
       mouthActive,
       mouthAbove,
       yaw: round3(yaw),
+      // 本轮流头的峰值偏航：现场调阈值时最有用
+      yawPeak: round3(headPeak),
       // 带符号的原始偏航：个人基线要它，取绝对值会丢符号
       yawSigned: pose ? round3(pose.yaw) : 0,
       headTurned,

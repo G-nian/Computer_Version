@@ -354,3 +354,29 @@ test("转头：一直偏着头也只在跨越时发一条，不再按冷却刷�
   }
   assert.equal(emitted.length, 1, `持续偏头 3 秒应只发 1 条，实际 ${emitted.length} 条`);
 });
+
+test("转头两下：中间只回了一半，也要能发两条（回摆重新武装）", () => {
+  const at = (noseX) => {
+    const face = centeredFace();
+    face[1] = { x: noseX, y: 0.55 };
+    return face;
+  };
+  const tracker = createSignalTracker();
+  const feed = (noseX, t) => tracker.push({
+    t_ms: t,
+    landmarks: at(noseX),
+    blendshapes: blend([["jawOpen", 0.02]]),
+    brightness: 130,
+  });
+  const emitted = [];
+  const run = (noseX, from, to) => {
+    for (let t = from; t <= to; t += 80) {
+      const observation = feed(noseX, t);
+      if (observation && observation.event === "head_turn") emitted.push(t);
+    }
+  };
+  run(0.62, 0, 400);   // 第一次转头
+  run(0.56, 480, 720); // 只回了一半（未到释放阈值，但从峰值回落足够）
+  run(0.62, 800, 1200); // 第二次转头
+  assert.equal(emitted.length, 2, "应发 2 条，实际 " + emitted.length + " 条：" + emitted);
+});

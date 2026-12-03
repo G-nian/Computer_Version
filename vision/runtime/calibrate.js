@@ -212,7 +212,7 @@ export function isDrifted(sample, calibration, thresholds = {}) {
   if (!sample || !calibration) return { stale: false, reasons: [] };
   const limits = {
     brightnessDelta: 35,
-    yawDelta: 0.3,
+    yawDelta: 5,
     faceRatioRatio: 0.5,
     ...thresholds,
   };

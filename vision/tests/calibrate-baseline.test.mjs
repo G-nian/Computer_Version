@@ -63,10 +63,10 @@ test("低质量帧不进基线（只要好帧）", () => {
 test("isDrifted：光照 / 姿态 / 取景 三类变化都能识别", () => {
   const base = summarize([faceFrame(0), faceFrame(100), faceFrame(200)]);
 
-  assert.equal(isDrifted({ brightness: 132, yaw: 0.06, faceRatio: 0.1 }, base).stale, false);
-  assert.ok(isDrifted({ brightness: 40, yaw: 0.05, faceRatio: 0.1 }, base).reasons.includes("lighting_changed"));
-  assert.ok(isDrifted({ brightness: 130, yaw: 0.8, faceRatio: 0.1 }, base).reasons.includes("pose_changed"));
-  assert.ok(isDrifted({ brightness: 130, yaw: 0.05, faceRatio: 0.03 }, base).reasons.includes("framing_changed"));
+  assert.equal(isDrifted({ brightness: 132, yawSigned: 0.5, faceRatio: 0.1 }, base).stale, false);
+  assert.ok(isDrifted({ brightness: 40, yawSigned: 0.5, faceRatio: 0.1 }, base).reasons.includes("lighting_changed"));
+  assert.ok(isDrifted({ brightness: 130, yawSigned: 9, faceRatio: 0.1 }, base).reasons.includes("pose_changed"));
+  assert.ok(isDrifted({ brightness: 130, yawSigned: 0.5, faceRatio: 0.03 }, base).reasons.includes("framing_changed"));
 });
 
 test("emotion.setBaseline：同一帧在高静息的人身上强度更低", () => {

@@ -49,9 +49,11 @@ export const DEFAULT_THRESHOLDS = {
   mouthOff: 0.055,
   /** 连续多少帧超过 mouthOn 才认定"在动嘴"，压住单帧噪声 */
   mouthFramesToArm: 2,
-  /** 头部偏航（弧度）超过它就算"转头/偏开" */
-  yawOn: 0.14,
-  yawOff: 0.06,
+  /** 头部偏航（= 鼻尖相对脸框中心的位移 ×100）超过它就算"转头"；0.02 ≈ 2% 画幅宽 */
+  yawOn: 2,
+  yawOff: 0.8,
+  /** 质量判定用的"偏头"阈值（比事件阈值宽，避免正常坐姿被判 low） */
+  turnedYaw: 8,
   /** 有效人脸面积占画面的下限 */
   minFaceRatio: 0.02,
   /** 亮度 0-255 的下限 */
@@ -77,7 +79,7 @@ export const DEFAULT_THRESHOLDS = {
   /** 慢速参考偏航的 EMA 系数：约 1.5 s 收敛，用来吸收"一直保持的姿势" */
   yawRefAlpha: 0.02,
   /** 快速转头：单帧角速度超过这个值就直接算一次转头（慢速参考来不及跟） */
-  yawFastOn: 0.22,
+  yawFastOn: 3.5,
   /** unavailable 的重复上报冷却：人脸检测抖动时不要刷屏 */
   unavailableCooldownMs: 1500,
   /** 人脸重新稳定这么久之后才允许再报一次 unavailable */
@@ -194,19 +196,17 @@ export function headPose(landmarks) {
   const eyeSpan = dist(lOut ?? lIn, rOut ?? rIn) || dist(lIn, rIn);
   if (!Number.isFinite(eyeSpan) || eyeSpan <= 0) return null;
 
-  // 偏航：鼻尖相对**脸部外接框中心**的横向偏移 / 脸宽。
-  // 之前用"相对两眼中点 / 眼距"并钳到 ±1，实测会长期顶在上限（原始偏航恒为 -1.2），
-  // 人再转也不变化 → 偏差恒 0、永远不出转头事件。改成相对脸宽后不会饱和，
-  // 而且与眼睛定位是否精确无关（现场实测眼距=0.233 时旧公式直接越界）。
+  // 偏航：直接用"鼻尖相对脸部外接框中心的横向位移"（归一化坐标，×100 放大成百分之一脸宽）。
+  // 教训：归一化（除以眼距/脸宽）再钳位，会让真实数据长期顶在上限，
+  // 人再转数值也不变 → 偏差恒 0 → 永远不出事件（现场原始偏航曾恒为 -1.2 / -2）。
+  // 位移量本身已经包含"转头"的信息，阈值按归一化坐标给（0.02 ≈ 2% 画幅宽）。
   const box = faceBox(landmarks);
-  const yawSpan = box && box.width > 0 ? box.width : eyeSpan;
   const yawCenter = box ? box.centerX : eyeMidX;
-  const yawRatio = (nose.x - yawCenter) / (yawSpan || 1);
-  const yaw = clamp(yawRatio, -1, 1) * 2;
+  const yaw = (nose.x - yawCenter) * 100;
 
   const chinDx = Math.abs(chin.y - eyeMidY) || 1;
   const pitch = clamp((nose.y - eyeMidY) / chinDx, 0, 1) * 2 - 1;
-  return { yaw, pitch, eyeSpan, yawRatio, noseX: nose.x, yawCenter };
+  return { yaw, pitch, eyeSpan, noseX: nose.x, yawCenter };
 }
 
 /**
@@ -268,7 +268,7 @@ export function assessQuality({ landmarks, brightness = null, thresholds = DEFAU
   if (typeof brightness === "number" && brightness < thresholds.minBrightness) reasons.push("too_dark");
 
   const pose = headPose(landmarks);
-  if (pose && Math.abs(pose.yaw - yawOffset) > thresholds.yawOn) reasons.push("turned_away");
+  if (pose && Math.abs(pose.yaw - yawOffset) > (thresholds.turnedYaw ?? thresholds.yawOn)) reasons.push("turned_away");
 
   const low = reasons.length > 0;
   return { quality: low ? "low" : "good", reasons, box, pose };

@@ -237,6 +237,18 @@ egions | 眉 / 眼 / 口鼻 / 下颌的均值与峰值 | 52 维 blendshape 聚�
    event/quality/at 与 labels[:8]，会忽略它们。等陈尧武升版后即可贯通；
    emit.js 已放宽校验（extended fields），	ools/replay_contract.py 仍只按 v1 校验。
 
+
+### 个人基线与条件漂移（第 2 步）
+
+- calibrate.js 在 1.5 s 窗口内对**好帧**的 52 维逐维取中位数，聚合成四区域后产出 aseline
+  （{frames, values, regions}），**只留内存、不落库**（文档 §0.4 隐私硬约束）；
+- emotion.setBaseline(baseline) 把它接到强度计算：同一帧在“静息就高”的人身上强度更低；
+- isDrifted(sample, calibration) 监测三类变化：光照（|Δ亮度|>35）、姿态（|Δyaw|>0.3）、
+  取景（脸占比掉一半）；
+- pipeline 在漂移连续 5 帧后**自动重采**：先保留旧基线，新基线到位再替换，
+  并通过 onCalibrationStale(reasons) 通知页面；
+- 手工重采：pipeline.finishCalibration() 可在摄像头关闭时提前结项。
+
 ## 表情分类器（可注入）
 
 现在默认是**规则版**：MediaPipe 的 52 个 blendshape → FER+ 八类，model_version=blendshape-au-v1。

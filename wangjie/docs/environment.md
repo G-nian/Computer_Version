@@ -194,6 +194,7 @@ cd ..
 | `mouthRise / mouthHysteresis`（自适应静息基线） | 0.07 / 0.035 |
 | `mouthFloorMax`（基线最多把起判点抬高多少） | 0.25 |
 | `unavailableCooldownMs / faceStableMs`（防抖动） | 1500 / 600 |
+| 基线窗口 / 漂移判定 | 1500 ms / 连续 5 帧（亮度变化 >35、偏航变化 >0.3、脸占比掉一半） |
 
 **阈值为什么改成这样**：2026-11-28 首轮 Worker 实测里，人在静默状态仍持续产出
 `mouth_motion`，confidence 只有 **0.02–0.13**——说明原来的 `mouthOn=0.045` / `mouthOff=0.02`

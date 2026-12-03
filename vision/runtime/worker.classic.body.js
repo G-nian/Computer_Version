@@ -69,6 +69,11 @@ async function visionInit(config) {
     calibrateMs: config.calibrateMs || 0,
     onCalibration: function (result) {
       self.postMessage({ type: "calibration", result: result });
+      // 52 维基线喂给强度计算（若表情模块已建好）
+      if (visionEmotion && result && result.baseline) visionEmotion.setBaseline(result.baseline);
+    },
+    onCalibrationStale: function (reasons) {
+      self.postMessage({ type: "calibrationStale", reasons: reasons });
     },
     onObservation: function (observation) {
       self.postMessage({ type: "observation", observation: observation });
@@ -79,6 +84,8 @@ async function visionInit(config) {
     intervalMs: config.emotionIntervalMs,
     minScore: config.emotionMinScore,
   });
+  // 若校准在表情模块创建之前就已产出（极短窗口），补一次
+  if (visionEmotion && visionPipeline.baseline) visionEmotion.setBaseline(visionPipeline.baseline);
   visionStage("pipeline", t, t0);
 
   t = performance.now();

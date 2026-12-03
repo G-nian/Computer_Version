@@ -114,6 +114,13 @@ export function createEmotionTracker({
 
   let smoothed = null;
   let lastEmit = -Infinity;
+  // 52 维个人基线（calibrate.js 产出）；没有它时强度用默认静息先验
+  let baselineRegions = null;
+
+  /** 校准完成后注入基线；只保留在内存里（文档 §0.4 隐私约束） */
+  function setBaseline(baseline) {
+    baselineRegions = baseline?.regions ?? null;
+  }
 
   function reset() {
     smoothed = null;
@@ -167,7 +174,7 @@ export function createEmotionTracker({
       // FR1 的过程量
       regions: regionStats(map),
       asym: asymmetry(map),
-      intensity: intensity(map, baseline),
+      intensity: intensity(map, baseline?.regions ?? baselineRegions),
       blink: blinkStats(map),
       // FR2：动作直算的效价/唤醒 + 与标签的一致性（只报告矛盾，不互相修正）
       affect: affectResult
@@ -185,5 +192,5 @@ export function createEmotionTracker({
     };
   }
 
-  return { update, reset, classifier: active };
+  return { update, reset, setBaseline, classifier: active };
 }

@@ -59,6 +59,11 @@ export const DEFAULT_OPTIONS = {
   calibrateMs: 1500,
   /** M2：校准完成回调，收到可见性/取景/侧脸/光照与建议 */
   onCalibration: null,
+  /** 条件漂移（光照/姿态/取景）触发重采时的回调，参数是原因数组 */
+  onCalibrationStale: null,
+  /** 漂移判定阈值与连续帧数（默认 |Δ亮度|>35、|Δyaw|>0.3、脸占比掉一半，连续 5 帧） */
+  driftThresholds: undefined,
+  driftFrames: 5,
   /** 每秒回调一次 {fps, processed, errors, elapsedMs}，用于记录实测帧率 */
   onStats: null,
   /** 统计上报间隔（毫秒） */
@@ -136,7 +141,14 @@ async function startOnMainThread(videoElement, onObservation, config, clock) {
     onObservation,
     onDebug: config.onDebug,
     calibrateMs: config.calibrateMs,
-    onCalibration: config.onCalibration,
+    driftThresholds: config.driftThresholds,
+    driftFrames: config.driftFrames,
+    onCalibration: (result) => {
+      // 校准产出的 52 维基线直接喂给强度计算（只留内存）
+      emotion?.setBaseline(result?.baseline ?? null);
+      config.onCalibration?.(result);
+    },
+    onCalibrationStale: (reasons) => config.onCalibrationStale?.(reasons),
   });
   const stats = createStats(config, clock);
   // MediaPipe 的 blendshape 已经在 result 里，不再额外加载分类器；
@@ -338,6 +350,8 @@ async function startWithWorker(videoElement, onObservation, config, clock) {
       probeSize: config.probeSize,
       thresholds: config.thresholds,
       calibrateMs: config.calibrateMs,
+      driftThresholds: config.driftThresholds,
+      driftFrames: config.driftFrames,
       emotion: config.emotion,
       emotionIntervalMs: config.emotionIntervalMs,
       emotionMinScore: config.emotionMinScore,

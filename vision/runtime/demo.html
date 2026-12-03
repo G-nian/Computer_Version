@@ -456,6 +456,8 @@
                 (result.reasons?.length ? `（${result.reasons.join("/")}）` : "") +
                 ` · 距离 ${result.guidance?.distance ?? "?"} · 光照 ${result.guidance?.lighting ?? "?"}` +
                 ` · 头部 ${result.guidance?.headPose ?? "?"} · 视线 ${result.guidance?.gaze ?? "?"}` +
+                // 基线帧数：确认 52 维个人基线真的采到了（只留内存，不落库）
+                ` · 基线 ${result.baseline?.frames ?? 0} 帧` +
                 ` · 建议首轮${result.guidance?.engageFromFirstTurn ? "启用" : "不启用"}视觉`;
             },
             onDebug: (snapshot) => {

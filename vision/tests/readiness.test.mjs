@@ -12,7 +12,7 @@ const training = join(here, "..", "training");
 test("就绪体检：dry-run 夹具体检全绿，可直接推理", () => {
   const report = checkBundle(join(fixtures, "bundle-resnet"));
   assert.equal(report.ready, true, JSON.stringify(report.checks.filter((item) => !item.ok)));
-  for (const name of ["manifest.json", "labels.json", "weights 文件", "结构校验", "推理链路", "归一化"]) {
+  for (const name of ["manifest.json", "labels.json", "weights 文件", "结构校验", "io 名称", "推理链路（结构检查）", "归一化"]) {
     const item = report.checks.find((check) => check.name === name);
     assert.ok(item, `缺检查项 ${name}`);
     assert.equal(item.ok, true, `${name} 未通过：${item.detail}`);

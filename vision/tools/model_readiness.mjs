@@ -105,13 +105,13 @@ export function checkBundle(dir) {
       const classifier = createOnnxClassifier({ manifest, labels, ort, session, crop: fakeCrop });
       const labelsOut = classifier.predict({ source: {}, box: { x0: 0.3, y0: 0.3, x1: 0.7, y1: 0.7 } });
       const okOrder = labelsOut.length === manifest.label_order.length;
-      add("推理链路", okOrder, `输出 ${labelsOut.length} 类，首个=${labelsOut[0]?.label_id}`);
+      add("推理链路（结构检查）", okOrder, `输出 ${labelsOut.length} 类，首个=${labelsOut[0]?.label_id}；同步假运行时，不代表浏览器 ORT 可运行`);
       // 顺带核对预处理常量
       const tensorSample = toNCHWTensor(fakeCrop({}, {}, { size: PREPROCESS.resize[0] }));
       add("归一化", Math.abs(tensorSample[0] - (128 / 255 - PREPROCESS.mean[0]) / PREPROCESS.std[0]) < 1e-4, "ImageNet mean/std");
       report.ready = true;
     } catch (error) {
-      add("推理链路", false, error.message);
+      add("推理链路（结构检查）", false, error.message);
       report.missing.push("可用的推理运行时/权重");
     }
   } else if (manifest.kind === "fixture") {
@@ -130,6 +130,8 @@ if (process.argv[1] && process.argv[1].endsWith("model_readiness.mjs")) {
   for (const check of report.checks) {
     console.log(`  ${check.ok ? "✅" : "❌"} ${check.name.padEnd(12)} ${check.detail}`);
   }
+  console.log("\n注：推理链路为**同步假运行时**的结构检查（张量形状/类别顺序/归一化），"
+    + "不代表浏览器 ORT 可运行；真实 ONNX 为异步，需先做异步改造。");
   console.log(`\n结论：${report.ready ? "✅ 结构就绪（真实 ONNX 需异步改造；同步路径注入会显式报错）" : "⚠️ 尚不可推理"}`);
   if (!report.ready && report.missing.length) {
     console.log("还缺：");

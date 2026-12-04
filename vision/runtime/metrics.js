@@ -186,6 +186,9 @@ export function metricsToMarkdown(metrics, title = "视觉性能基线") {
     `- 时长：${(metrics.durationMs / 1000).toFixed(1)} s · 过程量 ${metrics.outputStates ?? "—"} 条 · 事件 ${metrics.events.total} 条`,
     `- 事件分布：${Object.entries(metrics.events.byKind).map(([key, count]) => `${key}×${count}`).join("、") || "无"}`,
     `- 标签变化：${metrics.labels.flips} 次（序列 ${metrics.labels.sequence.join(" → ") || "无"}）`,
+    "",
+    "> 隐私：本报告只含**聚合指标**（延迟/翻转/归零/条数）与标签序列，"
+    + "不含 52 维原值、画面、会话 id 或时间戳；数据仅在本机生成与保存。",
   ];
   return lines.join("\n");
 }

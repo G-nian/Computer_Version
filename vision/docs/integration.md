@@ -26,6 +26,10 @@ const system = createVisionSystem(videoElement, {
 });
 
 await system.start();              // 等价于 startVision(...)
+
+// ⚠️ 注意：门面/startVision **不读** contractVersion。
+// contractVersion 属于"组帧/发送"环节，只有 attachVision 与 createTransportAdapter 认它；
+// 把 contractVersion 传进 createVisionSystem 不会生效（见 2.2 节）。
 system.capabilities;               // { processState, affectState, realModel, gestures }
 system.state;                      // 最近一次过程量
 system.calibration;                // 最近一次校准

@@ -39,8 +39,31 @@
       table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
       th, td { text-align: left; padding: 2px 6px; border-bottom: 1px solid #e6e9ee; font-variant-numeric: tabular-nums; }
       th { color: #666; font-weight: 600; position: sticky; top: 0; background: #fbfcfd; }
-      .logwrap { max-height: 260px; overflow: auto; }
+      .logwrap { flex: 1 1 auto; min-height: 0; max-height: none; overflow: auto; }
       .good { color: #18794e; } .low { color: #b45309; } .unavailable { color: #b91c1c; }
+
+      /* ---- 视口布局：一屏内同时看到摄像头与事件；只让事件/数据区滚动 ---- */
+      html, body { height: 100%; }
+      body { margin: 0; padding: 10px 14px; display: flex; flex-direction: column; overflow: hidden; }
+      h1 { font-size: 17px; margin: 0 0 2px; }
+      .sub { margin: 0 0 8px; font-size: 12px; }
+      .layout { flex: 1 1 auto; min-height: 0; display: flex; gap: 16px; align-items: stretch; }
+      .left { flex: 0 0 480px; width: 480px; display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
+      .right { flex: 1 1 auto; min-width: 340px; display: flex; flex-direction: column; min-height: 0; gap: 10px; }
+
+      /* 事件面板固定高度、内部滚动，始终可见 */
+      .events-panel { flex: 0 0 auto; height: clamp(180px, 38vh, 380px); display: flex; flex-direction: column; overflow: hidden; }
+      .events-panel .logwrap { margin-top: 6px; }
+      .events-panel thead th { background: #fbfcfd; }
+
+      /* 其余数据面板在下面独立滚动，不影响事件区 */
+      .panels-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 4px; }
+      .panels-scroll .panel + .panel { margin-top: 10px; }
+
+      @media (max-height: 720px) {
+        .sub { display: none; }
+        .events-panel { height: clamp(150px, 32vh, 300px); }
+      }
     </style>
   </head>
   <body>
@@ -104,6 +127,20 @@
 
       <!-- 右：数据 -->
       <div class="right">
+<div class="panel events-panel">
+          <h2>事件（最新在上）</h2>
+          <div class="logwrap">
+            <table>
+              <thead>
+                <tr><th>seq</th><th>t_ms</th><th>event</th><th>quality</th><th>confidence</th><th>model_version</th></tr>
+              </thead>
+              <tbody id="log"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panels-scroll">
+
         <div class="panel">
           <div class="row" style="margin-top:0">
             <h2 style="margin:0;flex:1">实时数据</h2>
@@ -151,17 +188,6 @@
           </div>
           <div class="kv" id="bundleOut">（未选择）选中 manifest.json + labels.json（+ 权重文件）即可校验</div>
         </div>
-
-        <div class="panel">
-          <h2>事件（最新在上）</h2>
-          <div class="logwrap">
-            <table>
-              <thead>
-                <tr><th>seq</th><th>t_ms</th><th>event</th><th>quality</th><th>confidence</th><th>model_version</th></tr>
-              </thead>
-              <tbody id="log"></tbody>
-            </table>
-          </div>
         </div>
       </div>
     </div>

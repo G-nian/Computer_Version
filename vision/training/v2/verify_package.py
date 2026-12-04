@@ -4,6 +4,10 @@ Checks, in order: bundle hashes, frozen split integrity, per-clip predictions
 against the recorded evaluation, and ONNX/PyTorch parity. No absolute paths and
 no network access.
 
+numpy/torch are imported inside the functions that need them, so the root test
+job (which only installs requirements.txt) can import this module and skip the
+v2 suite instead of failing collection.
+
     python -m vision.training.v2.verify_package --package ../CREMA-D-trained-v1
 """
 import argparse
@@ -11,9 +15,6 @@ import hashlib
 import json
 from pathlib import Path
 import sys
-import numpy as np
-import torch
-from .crema_baseline import LABELS, load_model, summarize
 from .schema import jsonl, read, write
 
 
@@ -26,6 +27,8 @@ def sha(path):
 
 
 def vectors(data, rows):
+    import numpy as np
+    from .crema_baseline import summarize
     out = []
     for row in rows:
         path = (data / row['feature_path']).resolve()
@@ -39,6 +42,8 @@ def vectors(data, rows):
 
 
 def metrics(truth, predicted):
+    import numpy as np
+    from .crema_baseline import LABELS
     truth = np.asarray(truth)
     predicted = np.asarray(predicted)
     f1 = []
@@ -52,6 +57,9 @@ def metrics(truth, predicted):
 
 
 def verify(package, onnx=True, tolerance=1e-6):
+    import numpy as np
+    import torch
+    from .crema_baseline import LABELS, load_model
     package = Path(package)
     model_dir = package / 'model'
     data_dir = package / 'data'

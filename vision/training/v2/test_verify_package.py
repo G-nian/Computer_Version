@@ -2,6 +2,13 @@
 import hashlib
 import tempfile
 import unittest
+
+try:
+    import numpy  # noqa: F401
+except ModuleNotFoundError as error:
+    raise unittest.SkipTest(
+        f'v2 training deps missing ({error.name}): install vision/training/v2/requirements.txt in a separate env')
+
 from pathlib import Path
 from .verify_package import metrics, sha, verify
 

@@ -1,6 +1,6 @@
 # 训练环境与复现记录
 
-本文件只覆盖 `vision/training/v2` 的训练与推理环境。Web 应用仍按 [开发环境基线](development-environment.md) 使用仓库根目录的 `.venv`（CPython 3.11.11）；训练用独立解释器，两者不要混装。
+本文件只覆盖 `vision/training/v2` 的训练与推理环境。Web 应用仍按 [开发环境基线](../../docs/development-environment.md) 使用仓库根目录的 `.venv`（CPython 3.11.11）；训练用独立解释器，两者不要混装。
 
 ## 1. 本机实测版本
 
@@ -55,8 +55,9 @@ python -m vision.training.v2.verify_package --package ../CREMA-D-trained-v1
 1. **pip 的临时目录必须可写**。受限环境下 pip 在 `%TEMP%` 解包会被拒绝，把 `TMP`/`TEMP` 指到工作目录即可；依赖安装不影响仓库内容。
 2. **ONNX 导出会打印 TorchScript 弃用警告**，这是 PyTorch 2.9 起把 `torch.export` 设为默认导出器导致，`crema_baseline.export` 显式传了 `dynamo=False`，行为与交付版本一致，不是错误。
 3. **不要重复标准化**。mean/scale 已固化在权重里，输入是 224 维原始统计量。
-4. **测试基准**：`python -m unittest vision.training.v2.test_v2 vision.training.v2.test_crema vision.training.v2.test_va` 共 25 项；本机另跑 `node vision/training/v2/inference.test.mjs` 与 `node vision/training/collector/core.test.mjs` 共 5 项。全部通过。`node --test` 在本机受进程沙箱限制（spawn EPERM），因此直接执行测试文件。
-5. **数据集与权重不进仓库**（`.gitignore` 已排除 `data/`、`*.pt`、`*.onnx`），复现依赖训练包单独分发。
+4. **测试基准（28 项）**：`python -m unittest vision.training.v2.test_v2 vision.training.v2.test_crema vision.training.v2.test_va vision.training.v2.test_verify_package`。本机另跑 `node vision/training/v2/inference.test.mjs` 与 `node vision/training/collector/core.test.mjs` 共 5 项。全部通过。`node --test` 在本机受进程沙箱限制（spawn EPERM），因此直接执行测试文件。
+5. **根 CI 不装训练依赖**：根 `requirements.txt` 只有 Flask 一侧的依赖，没有 numpy/torch。四个 v2 测试模块在缺依赖时会整模块 skip（不是 error），`verify_package.py` 也把 numpy/torch 放在函数内导入，所以 `python -m pytest -q` 能正常收集。要跑 v2 实体测试，用 `vision/training/v2/requirements.txt` 单独建环境。
+6. **数据集与权重不进仓库**（`.gitignore` 已排除 `data/`、`*.pt`、`*.onnx`），复现依赖训练包单独分发。
 
 ## 5. 旧机器绝对路径的处理
 

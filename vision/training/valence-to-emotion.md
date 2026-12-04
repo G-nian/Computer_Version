@@ -100,6 +100,6 @@ python -m vision.training.v2.va_map fit --annotations annotations.v2.jsonl --out
 
 1. 有真实 VA 标注，且 `fit` 在该数据集上按人划分给出 ECE 与 macro-F1；
 2. 面板显示"候选 + 来源 + 未校准"，不能显示单标签；
-3. 与 `expression-valence-design.md` 的动作规则联合评估，确认效价只做排序、不改定类。
+3. 与 `docs/expression-valence-design.md` 的动作规则联合评估，确认效价只做排序、不改定类。
 
 不得声称：把先验排序当成分类准确率、把合成噪声模拟当实测、用十二类先验去"证明"新增四类可用，或拿本模块的输出替代 `docs/expression-valence-design.md` 中的动作判据。

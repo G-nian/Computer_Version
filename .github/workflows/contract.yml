@@ -47,3 +47,18 @@ jobs:
           else
             echo "tests/ 尚未提交：当前只校验契约样例，应用骨架合入后再启用 pytest。"
           fi
+
+  vision-node:
+    # 视觉侧是纯 Node 测试（无 npm 依赖），单独一个 job，避免只靠本地结果。
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Run vision node tests
+        run: node --test "vision/tests/*.test.mjs"

@@ -109,6 +109,7 @@ export function computeMetrics(frames, options = {}) {
       blendshapes,
       brightness: frame.brightness ?? 130,
     });
+    if (signalObservation && stoppedAt !== null) afterStop += 1;
     if (signalObservation) {
       signalEvents.push({
         kind: signalObservation.event,

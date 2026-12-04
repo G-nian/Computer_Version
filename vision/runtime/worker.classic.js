@@ -1,4 +1,4 @@
-/** 生成文件：不要直接编辑。源文件是 signals.js + calibrate.js + emotion.js + pipeline.js + worker.classic.body.js */
+/** 生成文件：不要直接编辑。源文件是 signals.js + calibrate.js + emotion/*.js + emotion.js + pipeline.js + worker.classic.body.js */
 /* eslint-disable */
 /**
  * 纯逻辑：MediaPipe Face Landmarker 结果 → 可从单测验证的信号与事件。
@@ -51,9 +51,11 @@ const DEFAULT_THRESHOLDS = {
   mouthOff: 0.055,
   /** 连续多少帧超过 mouthOn 才认定"在动嘴"，压住单帧噪声 */
   mouthFramesToArm: 2,
-  /** 头部偏航（弧度）超过它就算"转头/偏开" */
-  yawOn: 0.42,
-  yawOff: 0.28,
+  /** 头部偏航（= 鼻尖相对脸框中心的位移 ×100）超过它就算"转头"；0.02 ≈ 2% 画幅宽 */
+  yawOn: 2,
+  yawOff: 0.8,
+  /** 质量判定用的"偏头"阈值（比事件阈值宽，避免正常坐姿被判 low） */
+  turnedYaw: 8,
   /** 有效人脸面积占画面的下限 */
   minFaceRatio: 0.02,
   /** 亮度 0-255 的下限 */
@@ -69,6 +71,21 @@ const DEFAULT_THRESHOLDS = {
   /** M3：视线代理的"看向镜头"阈值（归一化偏移） */
   gazeCenter: 0.3,
   gazeVertical: 0.4,
+  /** 自适应基线：起判点 = 静息基线 + mouthRise；释放点比起判低 mouthHysteresis */
+  mouthRise: 0.07,
+  mouthHysteresis: 0.035,
+  /** 基线最多把起判点抬高多少（防止抬到永远触发不了） */
+  mouthFloorMax: 0.25,
+  /** 转头连续超阈帧数（1 帧尖峰不算转头） */
+  headFramesToArm: 2,
+  /** 慢速参考偏航的 EMA 系数：约 1.5 s 收敛，用来吸收"一直保持的姿势" */
+  yawRefAlpha: 0.02,
+  /** 快速转头：单帧角速度超过这个值就直接算一次转头（慢速参考来不及跟） */
+  yawFastOn: 3.5,
+  /** unavailable 的重复上报冷却：人脸检测抖动时不要刷屏 */
+  unavailableCooldownMs: 1500,
+  /** 人脸重新稳定这么久之后才允许再报一次 unavailable */
+  faceStableMs: 600,
 };
 
 /** Categories[] → {name: score}；缺失值按 0 处理。 */
@@ -181,10 +198,23 @@ function headPose(landmarks) {
   const eyeSpan = dist(lOut ?? lIn, rOut ?? rIn) || dist(lIn, rIn);
   if (!Number.isFinite(eyeSpan) || eyeSpan <= 0) return null;
 
-  const yaw = clamp((nose.x - eyeMidX) / eyeSpan, -1, 1) * 1.2;
+  // 偏航：直接用"鼻尖相对脸部外接框中心的横向位移"（归一化坐标，×100 放大成百分之一脸宽）。
+  // 教训：归一化（除以眼距/脸宽）再钳位，会让真实数据长期顶在上限，
+  // 人再转数值也不变 → 偏差恒 0 → 永远不出事件（现场原始偏航曾恒为 -1.2 / -2）。
+  // 位移量本身已经包含"转头"的信息，阈值按归一化坐标给（0.02 ≈ 2% 画幅宽）。
+  const box = faceBox(landmarks);
+  const yawCenter = box ? box.centerX : eyeMidX;
+  const yaw = (nose.x - yawCenter) * 100;
+
   const chinDx = Math.abs(chin.y - eyeMidY) || 1;
   const pitch = clamp((nose.y - eyeMidY) / chinDx, 0, 1) * 2 - 1;
-  return { yaw, pitch, eyeSpan };
+
+  // roll：两眼外角连线的倾角（度）。歪头就是这条线变斜。
+  let roll = 0;
+  if (rOut && lOut) {
+    roll = (Math.atan2(rOut.y - lOut.y, rOut.x - lOut.x) * 180) / Math.PI;
+  }
+  return { yaw, pitch, roll, eyeSpan, noseX: nose.x, yawCenter };
 }
 
 /**
@@ -237,7 +267,7 @@ function eyeGaze(landmarks) {
  * 画面质量分级。画面很暗、脸太小或被侧过去时给 low；
  * 完全看不到脸由 tracker 走 unavailable，不在这里判。
  */
-function assessQuality({ landmarks, brightness = null, thresholds = DEFAULT_THRESHOLDS }) {
+function assessQuality({ landmarks, brightness = null, thresholds = DEFAULT_THRESHOLDS, yawOffset = 0 }) {
   const reasons = [];
   const box = faceBox(landmarks);
   if (!box) return { quality: "unavailable", reasons: ["no_landmarks"], box: null };
@@ -246,7 +276,7 @@ function assessQuality({ landmarks, brightness = null, thresholds = DEFAULT_THRE
   if (typeof brightness === "number" && brightness < thresholds.minBrightness) reasons.push("too_dark");
 
   const pose = headPose(landmarks);
-  if (pose && Math.abs(pose.yaw) > thresholds.yawOn) reasons.push("turned_away");
+  if (pose && Math.abs(pose.yaw - yawOffset) > (thresholds.turnedYaw ?? thresholds.yawOn)) reasons.push("turned_away");
 
   const low = reasons.length > 0;
   return { quality: low ? "low" : "good", reasons, box, pose };
@@ -263,8 +293,27 @@ function createSignalTracker(options = {}) {
   let smoothedMouth = 0;
   let mouthActive = false;
   let mouthAbove = 0;
+  // 事件生命周期（契约 v2 用；v1 服务端忽略这些字段）
+  let mouthStartMs = 0;
+  let mouthPeak = 0;
+  let mouthPeakMs = 0;
   let headTurned = false;
+  let headAbove = 0;
+  // 本次转头过程中的偏航峰值：没完全回正时，靠"从峰值回落"重新武装
+  let headPeak = 0;
+  let headStartMs = 0;
+  let headPeakMs = 0;
+  // 慢速参考偏航：跟随"当前保持的头部姿势"。转头事件 = 相对它的一次突变，
+  // 这样既不需要人的绝对幅度很大，也不会因为"一直偏着头"而持续报。
+  let yawRef = null;
+  let prevYawSigned = null;
+  // 上一帧的带符号角速度：转向反了（符号翻转）说明这一轮结束
+  let prevYawDelta = 0;
+  // 这一轮转头是否已经发过事件：一直偏着头不能按冷却反复发
+  let headEmitted = false;
+  let yawOffset = 0;
   let lastFaceMs = -Infinity;
+  let faceSince = null;
   let unavailableSent = false;
   let lastEmit = { mouth_motion: -Infinity, head_turn: -Infinity, unavailable: -Infinity };
   let firstMs = null;
@@ -278,6 +327,7 @@ function createSignalTracker(options = {}) {
     mouthActive: false,
     mouthAbove: 0,
     yaw: 0,
+    yawSigned: 0,
     headTurned: false,
     quality: "unavailable",
     reasons: ["no_face"],
@@ -305,7 +355,40 @@ function createSignalTracker(options = {}) {
       frames: windowBuffer.length,
       mean: round3(total / count),
       activeRatio: round3(active / count),
+      floor: round3(quantile(windowBuffer.map((item) => item.raw), 0.25)),
     };
+  }
+
+  /**
+   * 自适应基线：静息时 blendshape 本身就有非零值（不同人差异很大，实测可到 0.1–0.2）。
+   * 用最近窗口的 25% 分位当作"这个人静息时的水平"，起判点抬到基线以上，
+   * 避免不动也在报 mouth_motion。上限封顶，防止把阈值抬到永远触发不了。
+   */
+  function mouthGate() {
+    const floor = quantile(windowBuffer.map((item) => item.raw), 0.25);
+    const cap = thresholds.mouthOn + thresholds.mouthFloorMax;
+    const on = Math.min(cap, Math.max(thresholds.mouthOn, floor + thresholds.mouthRise));
+    const off = Math.max(thresholds.mouthOff, on - thresholds.mouthHysteresis);
+    return { floor: round3(floor), on: round3(on), off: round3(off) };
+  }
+
+  function quantile(values, q) {
+    if (!values.length) return 0;
+    const sorted = [...values].sort((a, b) => a - b);
+    const index = Math.min(sorted.length - 1, Math.max(0, Math.floor(q * (sorted.length - 1))));
+    return sorted[index];
+  }
+
+  /** 个人头部偏航基线：正脸不等于 0，不同人差异很大 */
+  function setYawBaseline(value) {
+    yawOffset = Number.isFinite(value) ? value : 0;
+    headTurned = false;
+    headAbove = 0;
+    headEmitted = false;
+    headPeak = 0;
+    yawRef = null;
+    prevYawSigned = null;
+    prevYawDelta = 0;
   }
 
   function reset() {
@@ -313,6 +396,7 @@ function createSignalTracker(options = {}) {
     mouthActive = false;
     mouthAbove = 0;
     headTurned = false;
+    headAbove = 0;
     lastFaceMs = -Infinity;
     unavailableSent = false;
     lastEmit = { mouth_motion: -Infinity, head_turn: -Infinity, unavailable: -Infinity };
@@ -339,6 +423,7 @@ function createSignalTracker(options = {}) {
     const hasFace = Array.isArray(frame.landmarks) && frame.landmarks.length > 0;
 
     if (!hasFace) {
+      faceSince = null;
       // 从未见过脸时从第一帧开始计时，避免一开页面就报不可用
       const base = lastFaceMs === -Infinity ? firstMs : lastFaceMs;
       const gap = t - base;
@@ -350,6 +435,7 @@ function createSignalTracker(options = {}) {
         mouthActive: false,
         mouthAbove: 0,
         yaw: 0,
+        yawSigned: 0,
         headTurned: false,
         quality: "unavailable",
         reasons: ["no_face"],
@@ -361,7 +447,7 @@ function createSignalTracker(options = {}) {
         lookingAtCamera: false,
         window: updateWindow(t, 0),
       };
-      if (!unavailableSent && gap >= thresholds.faceGraceMs && t - lastEmit.unavailable >= thresholds.cooldownMs) {
+      if (!unavailableSent && gap >= thresholds.faceGraceMs && t - lastEmit.unavailable >= thresholds.unavailableCooldownMs) {
         unavailableSent = true;
         lastEmit.unavailable = t;
         return { t_ms: t, event: "unavailable", quality: "unavailable", confidence: 0 };
@@ -370,7 +456,10 @@ function createSignalTracker(options = {}) {
     }
 
     lastFaceMs = t;
-    unavailableSent = false;
+    // 只有人脸稳定存在一段时间后，才允许重新武装 unavailable：
+    // 检测偶尔丢一两帧很常见，否则会反复上报
+    if (faceSince === null) faceSince = t;
+    if (unavailableSent && t - faceSince >= thresholds.faceStableMs) unavailableSent = false;
 
     const map = blendshapeMap(frame.blendshapes);
     const raw = mouthActivity(map);
@@ -380,29 +469,121 @@ function createSignalTracker(options = {}) {
       landmarks: frame.landmarks,
       brightness: frame.brightness,
       thresholds,
+      yawOffset,
     });
-    const pose = headPose(frame.landmarks);
+    // 调度器降级时丢姿态（先丢它、再丢手势），脸的关键点与表情不受影响
+    const allowPose = !frame.plan || frame.plan.pose !== false;
+    const pose = allowPose ? headPose(frame.landmarks) : null;
     const gaze = eyeGaze(frame.landmarks);
     const windowStats = updateWindow(t, raw);
 
-    // 嘴部：消抖用「原始值连续 N 帧超阈」判定，避免单帧尖峰被 EMA 拖长而误触发；
+    // 嘴部：起判点按"这个人静息时的基线"自适应抬高，再用「原始值连续 N 帧超阈」消抖。
     // 释放用 EMA 回落 + 原始值同时低，避免在阈值附近抖动。
+    const gate = mouthGate();
     if (!mouthActive) {
-      if (raw >= thresholds.mouthOn) {
+      if (raw >= gate.on) {
         mouthAbove += 1;
-        if (mouthAbove >= thresholds.mouthFramesToArm) mouthActive = true;
+        if (mouthAbove >= thresholds.mouthFramesToArm) {
+          mouthActive = true;
+          mouthStartMs = t;
+          mouthPeak = raw;
+          mouthPeakMs = t;
+        }
       } else {
         mouthAbove = 0;
       }
-    } else if (smoothedMouth <= thresholds.mouthOff && raw <= thresholds.mouthOff) {
-      mouthActive = false;
-      mouthAbove = 0;
+    } else {
+      if (raw > mouthPeak) {
+        mouthPeak = raw;
+        mouthPeakMs = t;
+      }
+      if (smoothedMouth <= gate.off && raw <= gate.off) {
+        mouthActive = false;
+        mouthAbove = 0;
+        return {
+          t_ms: t,
+          event: "mouth_motion",
+          quality,
+          confidence: round3(clamp01(mouthPeak)),
+          phase: "end",
+          start_ms: mouthStartMs,
+          peak_ms: mouthPeakMs,
+          peak_value: round3(clamp01(mouthPeak)),
+          end_ms: t,
+          duration_ms: t - mouthStartMs,
+        };
+      }
     }
 
     // 头部：只在"从回正到偏开"的跨越时刻发一条
-    const yaw = pose ? Math.abs(pose.yaw) : 0;
-    if (!headTurned && yaw >= thresholds.yawOn) headTurned = true;
-    else if (headTurned && yaw <= thresholds.yawOff) headTurned = false;
+    const yaw = pose ? Math.abs(pose.yaw - yawOffset) : 0;
+    const yawSigned = pose ? pose.yaw : 0;
+    if (pose) {
+      // 慢速参考跟随当前姿势；dev = 相对它的瞬时偏移（转头就是一次 dev 突变）
+      yawRef = yawRef === null ? yawSigned : yawRef + (yawSigned - yawRef) * thresholds.yawRefAlpha;
+    }
+    const yawDev = pose ? Math.abs(yawSigned - (yawRef ?? yawSigned)) : 0;
+    // 角速度：快速转头时参考来不及跟，靠它兜住（噪声一般在 0.03 以下）
+    const yawDelta = pose && prevYawSigned !== null ? yawSigned - prevYawSigned : 0;
+    const yawSpeed = Math.abs(yawDelta);
+    if (pose) prevYawSigned = yawSigned;
+    const headSignal = Math.max(yawDev, yawSpeed);
+    // 比较结束后再更新，避免自己和自己比
+    const lastDelta = prevYawDelta;
+
+    if (!headTurned) {
+      const fastTurn = headSignal >= thresholds.yawFastOn;
+      if (headSignal >= thresholds.yawOn) {
+        headAbove += 1;
+        if (fastTurn || headAbove >= thresholds.headFramesToArm) {
+          headTurned = true;
+          headPeak = headSignal;
+          headStartMs = t;
+          headPeakMs = t;
+        }
+      } else {
+        headAbove = 0;
+      }
+    } else {
+      if (headSignal > headPeak) {
+        headPeak = headSignal;
+        headPeakMs = t;
+      }
+      // 释放：偏移回到静息水平，或头已经回到绝对中心（基线已归零），
+      // 且没有正在发生的大幅移动。这样"转右→回正→转左"不会只报一次。
+      const centered = Math.abs(yawSigned) <= thresholds.yawOff;
+      // 换向：上一帧在往一个方向转、这一帧往反方向转。
+      // 连续左右扫头时速度始终不小，靠它把"每一次转头"切开。
+      const reversed =
+        Math.sign(yawDelta) !== 0 &&
+        Math.sign(lastDelta) !== 0 &&
+        Math.sign(yawDelta) !== Math.sign(lastDelta) &&
+        Math.abs(lastDelta) >= thresholds.yawFastOn * 0.5 &&
+        Math.abs(yawDelta) >= thresholds.yawOn * 0.5;
+      if ((yawDev <= thresholds.yawOff || centered || reversed) && (yawSpeed <= 0.12 || reversed)) {
+        const wasEmitted = headEmitted;
+        headTurned = false;
+        headAbove = 0;
+        headEmitted = false;
+        const ended = wasEmitted
+          ? {
+            t_ms: t,
+            event: "head_turn",
+            quality,
+            confidence: round3(clamp01(headPeak / 10)),
+            phase: "end",
+            start_ms: headStartMs,
+            peak_ms: headPeakMs,
+            peak_value: round3(headPeak),
+            end_ms: t,
+            duration_ms: t - headStartMs,
+          }
+          : null;
+        headPeak = 0;
+        if (ended) return ended;
+      }
+    }
+    if (pose) prevYawDelta = yawDelta;
 
     // M4：每帧都更新调试快照（含命中的具体依据），与是否发事件无关
     lastDebug = {
@@ -413,6 +594,19 @@ function createSignalTracker(options = {}) {
       mouthActive,
       mouthAbove,
       yaw: round3(yaw),
+      // 本轮流头的峰值偏航：现场调阈值时最有用
+      yawPeak: round3(headPeak),
+      // 最原始的输入：用来区分"帧没更新"与"算法算错"
+      yawRaw: pose ? round3(pose.yaw) : 0,
+      roll: pose ? round3(pose.roll ?? 0) : 0,
+      yawRatio: pose ? round3(pose.yawRatio ?? 0) : 0,
+      eyeSpan: pose ? round3(pose.eyeSpan ?? 0) : 0,
+      yawDev: round3(yawDev),
+      yawSpeed: round3(yawSpeed),
+      yawDelta: round3(yawDelta),
+      headSignal: round3(headSignal),
+      // 带符号的原始偏航：个人基线要它，取绝对值会丢符号
+      yawSigned: pose ? round3(pose.yaw) : 0,
       headTurned,
       quality,
       reasons: reasons.length ? reasons : [],
@@ -428,6 +622,10 @@ function createSignalTracker(options = {}) {
         : false,
       // M5：最近 windowMs 的窗口统计
       window: windowStats,
+      // 自适应基线：静息水平与当前起判点，便于解释"为什么没触发/为什么触发了"
+      mouthFloor: gate.floor,
+      mouthGateOn: gate.on,
+      mouthGateOff: gate.off,
     };
 
     if (mouthActive && t - lastEmit.mouth_motion >= thresholds.cooldownMs) {
@@ -437,16 +635,28 @@ function createSignalTracker(options = {}) {
         event: "mouth_motion",
         quality,
         confidence: round3(clamp01(Math.max(raw, smoothedMouth))),
+        // 持续张嘴：按冷却刷新同一条事件（start 不变、peak 更新、尚未结束）
+        phase: "start",
+        start_ms: mouthStartMs,
+        peak_ms: mouthPeakMs,
+        peak_value: round3(clamp01(mouthPeak)),
+        end_ms: null,
       };
     }
 
-    if (headTurned && t - lastEmit.head_turn >= thresholds.cooldownMs) {
+    if (headTurned && !headEmitted) {
+      headEmitted = true;
       lastEmit.head_turn = t;
       return {
         t_ms: t,
         event: "head_turn",
         quality,
         confidence: round3(clamp01(yaw / (thresholds.yawOn * 2))),
+        phase: "start",
+        start_ms: headStartMs,
+        peak_ms: headPeakMs,
+        peak_value: round3(headPeak),
+        end_ms: null,
       };
     }
 
@@ -457,7 +667,13 @@ function createSignalTracker(options = {}) {
    * 扩类分类器给出结果时调用（郭子毅的 predict.py 或浏览器端分类器）。
    * labels 必须非空，model_version 必须来自权重包清单。
    */
-  function pushModelResult({ t_ms, labels, model_version, quality = "good", classification_status }) {
+  /** 过程量字段（FR1/FR2）：随 model_result 一起下发，契约未升版前由服务端忽略 */
+  const EXTENDED_KEYS = [
+    "regions", "asym", "intensity", "affect", "events", "blink", "gaze", "head",
+    "emission_status", "label_version", "source",
+  ];
+
+  function pushModelResult({ t_ms, labels, model_version, quality = "good", classification_status, ...rest }) {
     if (!Array.isArray(labels) || labels.length === 0) {
       throw new Error("model_result requires non-empty labels");
     }
@@ -479,12 +695,15 @@ function createSignalTracker(options = {}) {
       labels: labels.map(({ label_id, score }) => ({ label_id, score })),
       model_version,
       ...(classification_status === undefined ? {} : { classification_status }),
+      // 过程量：只带调用方真的给了的字段，避免无意义地撑大每一帧
+      ...Object.fromEntries(EXTENDED_KEYS.filter((key) => rest[key] !== undefined).map((key) => [key, rest[key]])),
     };
   }
 
   return {
     push,
     pushModelResult,
+    setYawBaseline,
     reset,
     /** M4：最近一帧的判据快照（含 reasons），供调试面板显示“为什么这么判” */
     debug,
@@ -508,6 +727,562 @@ function round3(value) {
 }
 
 /**
+ * 面部动作特征：52 维 blendshape → 区域聚合 / 左右差 / 强度。
+ *
+ * 对应 FR1（文档《一周技术路线与验收方案》§0.3）：
+ *   "浏览器内实时提取面部动作（12–15 Hz），输出区域、左右差、强度、事件、个人基线"
+ *
+ * 设计原则：
+ *   - **原始 52 维不丢**：调用方拿到 features 后仍可拿到 map 原件；
+ *   - 只做"过程量"，不做情绪结论；结论归 affect.js；
+ *   - 纯函数、不碰 DOM，可在 Node 里单测，也能拼进 classic worker。
+ */
+
+
+/** 四个区域到 blendshape 的映射（按 FACS 动作单元分组）。 */
+const REGIONS = {
+  brow: ["browInnerUp", "browDownLeft", "browDownRight", "browOuterUpLeft", "browOuterUpRight"],
+  eye: ["eyeBlinkLeft", "eyeBlinkRight", "eyeWideLeft", "eyeWideRight", "eyeSquintLeft", "eyeSquintRight"],
+  mouth: [
+    "jawOpen", "mouthClose", "mouthSmileLeft", "mouthSmileRight", "mouthPucker", "mouthFunnel",
+    "mouthStretchLeft", "mouthStretchRight", "mouthUpperUpLeft", "mouthUpperUpRight",
+    "mouthLowerDownLeft", "mouthLowerDownRight", "mouthPressLeft", "mouthPressRight",
+  ],
+  jaw: ["jawForward", "jawLeft", "jawRight"],
+};
+
+/** 左右成对的动作单元，用于算不对称。 */
+const LEFT_RIGHT_PAIRS = {
+  brow: ["browDownLeft", "browDownRight"],
+  brow_outer: ["browOuterUpLeft", "browOuterUpRight"],
+  smile: ["mouthSmileLeft", "mouthSmileRight"],
+  dimple: ["mouthDimpleLeft", "mouthDimpleRight"],
+  frown: ["mouthFrownLeft", "mouthFrownRight"],
+  cheek: ["cheekSquintLeft", "cheekSquintRight"],
+  squint: ["eyeSquintLeft", "eyeSquintRight"],
+  blink: ["eyeBlinkLeft", "eyeBlinkRight"],
+};
+
+const meanOf = (values) => (values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0);
+
+/** 一对左右动作单元 → {left, right, mean, diff}。 */
+function pairStats(map, pair) {
+  const left = map[pair[0]] ?? 0;
+  const right = map[pair[1]] ?? 0;
+  return { left: round3(left), right: round3(right), mean: round3((left + right) / 2), diff: round3(Math.abs(left - right)) };
+}
+
+/** 四个区域的均值与峰值。峰值用 95% 分位近似（避免单帧尖峰主导）。 */
+function regionStats(map) {
+  const out = {};
+  for (const [name, keys] of Object.entries(REGIONS)) {
+    const values = keys.map((key) => map[key] ?? 0).sort((a, b) => a - b);
+    const peakIndex = Math.min(values.length - 1, Math.floor(values.length * 0.95));
+    out[name] = { mean: round3(meanOf(values)), peak: round3(values[peakIndex] ?? 0) };
+  }
+  return out;
+}
+
+/** 左右差：眉、嘴、脸颊（文档要求的三个可解释对照）。 */
+function asymmetry(map) {
+  return {
+    brow: pairStats(map, LEFT_RIGHT_PAIRS.brow).diff,
+    mouth: pairStats(map, LEFT_RIGHT_PAIRS.smile).diff,
+    cheek: pairStats(map, LEFT_RIGHT_PAIRS.cheek).diff,
+  };
+}
+
+/**
+ * 相对个人基线的"动作强度"：0 = 与静息一致，1 = 明显抬起。
+ * 分母取 max(0.15, 1 − baseline)，避免 baseline 接近 1 时被放大。
+ */
+function motion(value, baseline = 0) {
+  const base = clamp01(baseline);
+  return clamp01((value - base) / Math.max(0.15, 1 - base));
+}
+
+/**
+ * 区域强度（0–1）。用**区域峰值**而不是均值：一个强动作单元在 5 个关键点里只占 1/5，
+ * 取均值会把"明显抬眉"稀释成 0.18，无法反映强度。均值仍保留在 regions 里供解释。
+ *
+ * baseline 可以是：
+ *   - null：用默认静息先验（各区域 0.05）；
+ *   - {brow:{mean,peak}, ...}：来自 calibrate.js 的 52 维基线聚合。
+ */
+function intensity(map, baseline = null) {
+  const regions = regionStats(map);
+  const perRegion = {};
+  let total = 0;
+  for (const name of Object.keys(regions)) {
+    const base = baseline?.[name]?.peak ?? baseline?.[name]?.mean ?? baseline?.[name] ?? 0.05;
+    perRegion[name] = round3(motion(regions[name].peak, base));
+    total += perRegion[name];
+  }
+  return { overall: round3(total / Object.keys(regions).length), perRegion };
+}
+
+/** 眨眼：取左右均值，同时给出左右是否分开（单眼眨是重要线索）。 */
+function blinkStats(map) {
+  const pair = pairStats(map, LEFT_RIGHT_PAIRS.blink);
+  return { level: pair.mean, left: pair.left, right: pair.right, unilateral: pair.diff > 0.25 };
+}
+
+function round3(value) {
+  return Math.round(value * 1000) / 1000;
+}
+
+/**
+ * 效价 / 唤醒度：**由面部动作直接估计**，不从八类标签反推。
+ *
+ * 对应 FR2（文档 §0.3）：
+ *   "效价/唤醒度由动作直接估计，带来源与置信度，不再由标签反推"
+ * 文档 §8 决策记录把"由八类标签反推"点名为循环论证，信息量为零，这里必须绕开。
+ *
+ * 依据（公开方法，非训练）：Russell 环形模型的二维表述 + FACS 动作组合的经验映射。
+ * 这是**过程量**，不是诊断，也不声称"读懂情绪"；低证据时给低置信度，调用方据此不硬猜。
+ */
+
+
+/** 来源标记：告诉下游这是"动作直算"，不是标签反推，也不是训练模型。 */
+const AFFECT_SOURCE = "blendshape-au-v2";
+
+/** 各动作单元对正/负效价的权重（经验值，可在标定时调）。 */
+const POSITIVE = [
+  ["mouthSmileLeft", 0.5],
+  ["mouthSmileRight", 0.5],
+  ["mouthDimpleLeft", 0.25],
+  ["mouthDimpleRight", 0.25],
+  ["cheekSquintLeft", 0.15],
+  ["cheekSquintRight", 0.15],
+];
+
+const NEGATIVE = [
+  ["browInnerUp", 0.6],
+  ["mouthFrownLeft", 0.4],
+  ["mouthFrownRight", 0.4],
+  ["noseSneerLeft", 0.25],
+  ["noseSneerRight", 0.25],
+  ["mouthPressLeft", 0.2],
+  ["mouthPressRight", 0.2],
+];
+
+const AROUSAL = [
+  ["jawOpen", 0.5],
+  ["eyeWideLeft", 0.2],
+  ["eyeWideRight", 0.2],
+  ["browOuterUpLeft", 0.15],
+  ["browOuterUpRight", 0.15],
+  ["mouthStretchLeft", 0.15],
+  ["mouthStretchRight", 0.15],
+];
+
+function weighted(map, table) {
+  return table.reduce((sum, [key, weight]) => sum + (map[key] ?? 0) * weight, 0);
+}
+
+function topEvidence(map, table, limit = 2) {
+  return table
+    .map(([key, weight]) => ({ key, contribution: round3((map[key] ?? 0) * weight) }))
+    .filter((item) => item.contribution > 0.01)
+    .sort((a, b) => b.contribution - a.contribution)
+    .slice(0, limit);
+}
+
+/**
+ * @param {Record<string, number>} map blendshapeMap() 的结果
+ * @returns {{valence:number, arousal:number, confidence:number, source:string, evidence:object[]}}
+ *   valence ∈ [-1,1]（负=不悦，正=愉悦）；arousal ∈ [0,1]；confidence ∈ [0,1]
+ */
+function estimateAffect(map) {
+  const positive = weighted(map, POSITIVE);
+  const negative = weighted(map, NEGATIVE);
+  const arousalRaw = weighted(map, AROUSAL);
+
+  // 分母加 0.25 是"静息下限"：面部完全不动时也把比值压到接近 0，而不是放大噪声
+  const evidence = positive + negative;
+  const valence = clamp(-1, 1, (positive - negative) / Math.max(0.25, evidence + 0.25));
+  const arousal = clamp01(arousalRaw);
+
+  // 置信度 = 证据强度（0.1 起步，避免"完全无表情"被判成高置信的中性）
+  const confidence = round3(clamp01(0.1 + 0.9 * Math.min(1, evidence + arousalRaw)));
+
+  return {
+    valence: round3(valence),
+    arousal: round3(arousal),
+    confidence,
+    source: AFFECT_SOURCE,
+    evidence: [
+      ...topEvidence(map, POSITIVE).map((item) => ({ ...item, side: "positive" })),
+      ...topEvidence(map, NEGATIVE).map((item) => ({ ...item, side: "negative" })),
+    ].slice(0, 3),
+  };
+}
+
+/**
+ * 一致性检查：动作直算的效价 vs 分类器给出的八类标签。
+ * 只用于**报告矛盾**（答辩可展示），不用任何一方去"修正"另一方。
+ */
+function checkConsistency(affect, labels = [], { minScore = 0.4 } = {}) {
+  const top = Array.isArray(labels) ? labels[0] : null;
+  if (!top || top.score < minScore) return { status: "no_label", detail: "没有足够强的标签可对照" };
+
+  const positiveLabels = new Set(["happiness"]);
+  const negativeLabels = new Set(["sadness", "anger", "disgust", "fear", "contempt"]);
+  const expected = positiveLabels.has(top.label_id) ? 1 : negativeLabels.has(top.label_id) ? -1 : 0;
+  if (expected === 0) return { status: "neutral_label", detail: `标签 ${top.label_id} 不含效价方向` };
+
+  const sign = Math.sign(affect.valence);
+  if (sign === 0) return { status: "no_evidence", detail: "动作直算的效价接近 0" };
+  return sign === expected
+    ? { status: "agree", detail: `标签 ${top.label_id} 与动作直算同向` }
+    : { status: "conflict", detail: `标签 ${top.label_id} 与动作直算方向相反（valence=${affect.valence}）` };
+}
+
+function clamp(low, high, value) {
+  return Math.min(high, Math.max(low, value));
+}
+
+function round3(value) {
+  return Math.round(value * 1000) / 1000;
+}
+
+/**
+ * 动作事件检测：把连续的动作强度变成「有起止的事件」。
+ *
+ * 对应 FR1 的"事件"与基线验收："事件 P95 ≤ 300 ms、起止延迟可测"。
+ * 每个事件都带 start / peak / end，供答辩链路展示"哪个动作 → 哪条规则"。
+ *
+ * 纯逻辑、无 DOM；可在 Node 里用帧序列单测，也能拼进 classic worker。
+ */
+
+/** 事件类型（与文档 4.1 的 events 列表一致）。 */
+/**
+ * 表情侧只负责"面部动作单元"事件。
+ * 转头（head_turn）由 signals.js 从关键点判定；点头/摇头/歪头由 gestures.js 判定，
+ * 这里不再重复定义——否则同一次转头会产出两条事件，而且阈值量纲会各说各话。
+ */
+const EVENT_KINDS = [
+  "brow_flash",
+  "smile_onset",
+  "lip_press",
+  "gaze_aversion",
+  "blink",
+];
+
+/**
+ * 阈值：on 起判、off 释放；minMs 是"至少持续多久才算一个事件"（防单帧噪声）。
+ * 这些是初值，等 10 分钟录像回放标定后再冻结。
+ */
+const DEFAULT_EVENT_THRESHOLDS = {
+  brow_flash: { on: 0.34, off: 0.18, minMs: 80 },
+  smile_onset: { on: 0.3, off: 0.15, minMs: 120 },
+  lip_press: { on: 0.28, off: 0.14, minMs: 120 },
+  gaze_aversion: { on: 0.6, off: 0.4, minMs: 200 },
+  blink: { on: 0.5, off: 0.25, minMs: 40 },
+};
+
+/** 单个事件最长持续多久（防止一路开着不关，把 active 表涨满）。 */
+const MAX_ACTIVE_MS = 4000;
+
+function valueOf(kind, { map, gaze, head }) {
+  const m = map ?? {};
+  switch (kind) {
+    case "brow_flash":
+      return 0.7 * (m.browInnerUp ?? 0) + 0.3 * (((m.browOuterUpLeft ?? 0) + (m.browOuterUpRight ?? 0)) / 2);
+    case "smile_onset":
+      return ((m.mouthSmileLeft ?? 0) + (m.mouthSmileRight ?? 0)) / 2;
+    case "lip_press":
+      return ((m.mouthPressLeft ?? 0) + (m.mouthPressRight ?? 0)) / 2;
+    case "gaze_aversion":
+      return gaze && Number.isFinite(gaze.gazeX) ? Math.abs(gaze.gazeX) : 0;
+    case "nod":
+      return head && Number.isFinite(head.pitch) ? Math.abs(head.pitch) : 0;
+    case "head_turn":
+      return head && Number.isFinite(head.yaw) ? Math.abs(head.yaw) : 0;
+    case "blink":
+      return ((m.eyeBlinkLeft ?? 0) + (m.eyeBlinkRight ?? 0)) / 2;
+    default:
+      return 0;
+  }
+}
+
+/**
+ * @param {{thresholds?:object}} [options]
+ * @returns {{update:({map,gaze,head,t_ms})=>object[], reset:()=>void, activeKinds:()=>string[]}}
+ */
+function createEventDetector({ thresholds = {} } = {}) {
+  const limits = { ...DEFAULT_EVENT_THRESHOLDS, ...thresholds };
+  const active = new Map();
+
+  function reset() {
+    active.clear();
+  }
+
+  function update({ map, gaze = null, head = null, t_ms } = {}) {
+    const events = [];
+    for (const kind of EVENT_KINDS) {
+      const limit = limits[kind];
+      if (!limit) continue;
+      const value = round3(valueOf(kind, { map, gaze, head }));
+      const current = active.get(kind);
+
+      if (!current) {
+        if (value >= limit.on) {
+          active.set(kind, {
+            kind,
+            state: "pending",
+            // start_ms 记真实起止（首个超阈帧），但**持续满 minMs 才对外宣布**，
+            // 避免单帧噪声发出一个有头无尾的事件
+            start_ms: t_ms,
+            peak_ms: t_ms,
+            peak_value: value,
+            end_ms: null,
+            announced: false,
+          });
+        }
+        continue;
+      }
+
+      // 已激活：更新峰值 / 判断结束
+      if (value > current.peak_value) {
+        current.peak_value = value;
+        current.peak_ms = t_ms;
+      }
+
+      if (value <= limit.off) {
+        const duration = t_ms - current.start_ms;
+        if (current.announced && duration >= limit.minMs) {
+          events.push(...[stripInternal({ ...current, state: "end", end_ms: t_ms, duration_ms: duration })]);
+        }
+        // 未宣布过（不足 minMs）视为噪声：直接丢弃，不产生任何事件
+        active.delete(kind);
+        continue;
+      }
+
+      if (!current.announced && t_ms - current.start_ms >= limit.minMs) {
+        current.announced = true;
+        events.push(stripInternal({ ...current, state: "start" }));
+      }
+
+      if (t_ms - current.start_ms >= MAX_ACTIVE_MS) {
+        const duration = t_ms - current.start_ms;
+        if (current.announced) {
+          events.push(stripInternal({ ...current, state: "end", end_ms: t_ms, duration_ms: duration, truncated: true }));
+        }
+        active.delete(kind);
+      }
+    }
+    return events;
+  }
+
+  return { update, reset, activeKinds: () => Array.from(active.keys()) };
+}
+
+function round3(value) {
+  return Math.round(value * 1000) / 1000;
+}
+
+/** 对外事件里不要暴露内部状态字段。 */
+function stripInternal(event) {
+  const { announced, ...rest } = event;
+  return rest;
+}
+
+/**
+ * 姿态手势：点头 / 摇头 / 歪头。
+ *
+ * 只用头姿（pitch / yaw / roll），不依赖任何新模型，属于文档 4.1「姿态每 3–5 帧」那一路。
+ * 输出与 emotion/events.js 同构：{kind, state:"start"|"end", start_ms, peak_ms, peak_value,
+ * end_ms, duration_ms}，直接并进 tracker 的 events 数组。
+ *
+ * 判定方式（时间窗 + 方向反转，比单纯阈值稳）：
+ *   - 点头：窗内 pitch 的极差 ≥ 幅度阈值，且出现 ≥2 次方向反转（下-上 或 上-下）
+ *   - 摇头：同上，用 yaw
+ *   - 歪头：|roll| 持续 ≥ 阈值的时长 ≥ 持续时间(minMs)，回落则结束
+ *
+ * 纯逻辑、无 DOM，可在 Node 里用合成序列单测，也能拼进 classic worker。
+ */
+
+const GESTURE_KINDS = ["nod", "head_shake", "head_tilt"];
+
+const DEFAULT_GESTURE_THRESHOLDS = {
+  /** 点头：pitch 极差阈值（pitch 是 -1..1，这里按 ×100 的百分比尺度） */
+  nodSpan: 8,
+  /** 摇头：yaw 极差阈值（yaw 已经是"脸宽百分比"，与 signals 同尺度） */
+  shakeSpan: 6,
+  /** 歪头：roll 角度阈值（度） */
+  tiltAngle: 12,
+  /** 判定窗口与最短持续时间 */
+  windowMs: 1500,
+  minSwingMs: 120,
+  tiltMinMs: 250,
+  /** 方向反转的滞回：超过它才算换向 */
+  reversalHysteresis: 1.5,
+};
+
+function createSwingState() {
+  return { buffer: [], emitted: false };
+}
+
+function createTiltState() {
+  return { active: false, startMs: 0, peak: 0, peakMs: 0 };
+}
+
+/** 统计窗口内方向反转次数（带去滞回）。 */
+function countReversals(buffer, hysteresis) {
+  let reversals = 0;
+  let direction = 0;
+  let lastExtreme = buffer.length ? buffer[0].v : 0;
+  for (const point of buffer) {
+    if (direction === 0) {
+      if (point.v - lastExtreme >= hysteresis) direction = 1;
+      else if (lastExtreme - point.v >= hysteresis) direction = -1;
+      if (direction !== 0) lastExtreme = point.v;
+      continue;
+    }
+    if (direction > 0) {
+      if (point.v > lastExtreme) lastExtreme = point.v;
+      else if (lastExtreme - point.v >= hysteresis) {
+        direction = -1;
+        lastExtreme = point.v;
+        reversals += 1;
+      }
+    } else if (point.v < lastExtreme) {
+      lastExtreme = point.v;
+    } else if (point.v - lastExtreme >= hysteresis) {
+      direction = 1;
+      lastExtreme = point.v;
+      reversals += 1;
+    }
+  }
+  return reversals;
+}
+
+function swingExtremes(buffer) {
+  let min = buffer[0];
+  let max = buffer[0];
+  for (const point of buffer) {
+    if (point.v < min.v) min = point;
+    if (point.v > max.v) max = point;
+  }
+  return { min, max, span: max.v - min.v };
+}
+
+/**
+ * @param {{thresholds?:object}} [options]
+ * @returns {{update:({head,t_ms})=>object[], reset:()=>void}}
+ */
+function createGestureDetector({ thresholds = {} } = {}) {
+  const limits = { ...DEFAULT_GESTURE_THRESHOLDS, ...(thresholds ?? {}) };
+  const nod = createSwingState();
+  const shake = createSwingState();
+  const tilt = createTiltState();
+
+  function reset() {
+    nod.buffer.length = 0;
+    nod.emitted = false;
+    shake.buffer.length = 0;
+    shake.emitted = false;
+    Object.assign(tilt, { active: false, startMs: 0, peak: 0, peakMs: 0 });
+  }
+
+  function pushWindow(state, value, t_ms) {
+    state.buffer.push({ v: value, t: t_ms });
+    const cutoff = t_ms - limits.windowMs;
+    while (state.buffer.length && state.buffer[0].t < cutoff) state.buffer.shift();
+  }
+
+  function detectSwing(state, kind, value, t_ms, spanThreshold) {
+    pushWindow(state, value, t_ms);
+    if (state.buffer.length < 3) {
+      state.emitted = false;
+      return null;
+    }
+    const { min, max, span } = swingExtremes(state.buffer);
+    const duration = state.buffer[state.buffer.length - 1].t - state.buffer[0].t;
+    const reversals = countReversals(state.buffer, limits.reversalHysteresis);
+
+    if (state.emitted) {
+      // 已经报过这一轮：等窗口滑走（幅度回落）再允许下一次
+      if (span < spanThreshold * 0.6) state.emitted = false;
+      return null;
+    }
+    if (span >= spanThreshold && reversals >= 1 && duration >= limits.minSwingMs) {
+      state.emitted = true;
+      const startMs = Math.min(min.t, max.t);
+      const peakPoint = Math.abs(max.v) >= Math.abs(min.v) ? max : min;
+      return {
+        kind,
+        state: "end",
+        start_ms: startMs,
+        peak_ms: peakPoint.t,
+        peak_value: round3(span),
+        end_ms: t_ms,
+        duration_ms: t_ms - startMs,
+      };
+    }
+    return null;
+  }
+
+  function detectTilt(roll, t_ms) {
+    const magnitude = Math.abs(roll);
+    if (!tilt.active) {
+      if (magnitude >= limits.tiltAngle) {
+        tilt.active = true;
+        tilt.startMs = t_ms;
+        tilt.peak = magnitude;
+        tilt.peakMs = t_ms;
+      }
+      return null;
+    }
+    if (magnitude > tilt.peak) {
+      tilt.peak = magnitude;
+      tilt.peakMs = t_ms;
+    }
+    if (magnitude < limits.tiltAngle * 0.6 && t_ms - tilt.startMs >= limits.tiltMinMs) {
+      const event = {
+        kind: "head_tilt",
+        state: "end",
+        start_ms: tilt.startMs,
+        peak_ms: tilt.peakMs,
+        peak_value: round3(tilt.peak),
+        end_ms: t_ms,
+        duration_ms: t_ms - tilt.startMs,
+      };
+      Object.assign(tilt, { active: false, startMs: 0, peak: 0, peakMs: 0 });
+      return event;
+    }
+    return null;
+  }
+
+  /**
+   * @param {{head:{yaw:number,pitch:number,roll:number}|null, t_ms:number}} input
+   * @returns {object[]} 零或多条手势事件
+   */
+  function update({ head = null, t_ms } = {}) {
+    if (!head || !Number.isFinite(t_ms)) return [];
+    const events = [];
+    const pitchPct = Number.isFinite(head.pitch) ? head.pitch * 100 : 0;
+    const yawPct = Number.isFinite(head.yaw) ? head.yaw : 0;
+    const roll = Number.isFinite(head.roll) ? head.roll : 0;
+
+    const nodEvent = detectSwing(nod, "nod", pitchPct, t_ms, limits.nodSpan);
+    if (nodEvent) events.push(nodEvent);
+    const shakeEvent = detectSwing(shake, "head_shake", yawPct, t_ms, limits.shakeSpan);
+    if (shakeEvent) events.push(shakeEvent);
+    const tiltEvent = detectTilt(roll, t_ms);
+    if (tiltEvent) events.push(tiltEvent);
+    return events;
+  }
+
+  return { update, reset };
+}
+
+function round3(value) {
+  return Math.round(value * 1000) / 1000;
+}
+
+/**
  * M2：加载期视觉校准（docs/demo-development-baseline.md §2）。
  *
  * 页面加载时取相机约 1–2 秒画面，回答四个问题，供页面设定角色初始注视与构图：
@@ -518,6 +1293,7 @@ function round3(value) {
  *
  * 纯逻辑，不碰 DOM；采样由 index.js 的逐帧循环喂进来（复用同一个模型，不额外加载）。
  */
+
 
 const DEFAULT_CALIBRATION = {
   /** 采样窗口，落在基线要求的 1–2 秒内 */
@@ -545,11 +1321,14 @@ function createCalibration(options = {}) {
     samples.push({
       t_ms: sample.t_ms,
       face: Boolean(sample.face),
+      quality: sample.quality ?? (sample.face ? "good" : "unavailable"),
       faceRatio: Number.isFinite(sample.faceRatio) ? sample.faceRatio : 0,
       brightness: Number.isFinite(sample.brightness) ? sample.brightness : null,
       yaw: Number.isFinite(sample.yaw) ? sample.yaw : 0,
       centerX: Number.isFinite(sample.centerX) ? sample.centerX : 0.5,
       gazeX: Number.isFinite(sample.gazeX) ? sample.gazeX : null,
+      // 52 维原值（可选）：有它才能算个人基线；没有则只做画质校准
+      values: sample.values && typeof sample.values === "object" ? sample.values : null,
     });
     if (sample.t_ms - startedAt >= settings.durationMs) finished = true;
   }
@@ -626,6 +1405,15 @@ function summarize(samples, options = {}) {
 
   const verdict = reasons.length === 0 ? "good" : reasons.includes("face_too_small") || reasons.includes("turned_away") ? "unavailable" : "low";
 
+  // 52 维个人基线：只在"好帧"上取中位数（中位数抗单帧抖动与偶发怪表情）
+  const baseline = buildBaseline(faces, settings);
+  // 头部偏航基线：只看"有脸"的帧，不看质量——否则质量被判 low 时永远采不到 good 帧，
+  // 基线就永远建立不起来（实测会死锁：偏头→low→没有基线→一直偏头）
+  const yawBaseline = {
+    mean: round3(mean(faces.map((sample) => Math.abs(sample.yaw))) ?? 0),
+    signed: round3(mean(faces.map((sample) => sample.yaw)) ?? 0),
+  };
+
   /** 给页面的动作建议（角色初始注视与构图） */
   const guidance = {
     distance: faceRatio.mean < 0.03 ? "far" : faceRatio.mean > 0.28 ? "near" : "ok",
@@ -652,6 +1440,10 @@ function summarize(samples, options = {}) {
     centerX,
     gazeX,
     guidance,
+    /** 52 维个人基线（供 intensity 使用）；没有 blendshape 时为 null */
+    baseline,
+    /** 偏航基线：只要看到脸就有，用来消除"天生偏头" */
+    yawBaseline,
     advice:
       verdict === "good"
         ? "画面可用，可从首轮起让视觉参与话轮判定。"
@@ -659,25 +1451,98 @@ function summarize(samples, options = {}) {
   };
 }
 
+/**
+ * 52 维个人基线：对"好帧"逐维取中位数，再聚合成四区域的 mean/peak。
+ * 只保留在内存里，不落库（文档 §0.4 隐私硬约束）。
+ */
+function buildBaseline(faces, settings) {
+  const withValues = faces.filter((sample) => sample.values);
+  const goodFrames = withValues.filter((sample) => sample.quality === "good");
+  // 好帧优先；但如果一个人的正脸本身被判 low（偏头/偏暗），好帧可能一帧都没有，
+  // 这时退化为"有原值的帧"，否则基线永远建立不起来（偏头 → low → 无基线 死锁）
+  const chosen = goodFrames.length >= Math.min(3, settings.minFrames) ? goodFrames : withValues;
+  if (chosen.length < Math.min(3, settings.minFrames)) return null;
+
+  const keys = new Set();
+  for (const frame of chosen) for (const key of Object.keys(frame.values)) keys.add(key);
+
+  const values = {};
+  for (const key of keys) {
+    const series = chosen
+      .map((frame) => frame.values[key])
+      .filter((value) => Number.isFinite(value))
+      .sort((a, b) => a - b);
+    if (!series.length) continue;
+    values[key] = round3(series[Math.floor(series.length / 2)]);
+  }
+  if (Object.keys(values).length === 0) return null;
+
+  return {
+    frames: chosen.length,
+    values,
+    // 头部偏航：mean 是 |yaw| 的均值，signed 用来做个人基线偏移
+    yaw: { mean: round3(mean(faces.map((s) => Math.abs(s.yaw))) ?? 0), signed: round3(mean(faces.map((s) => s.yaw)) ?? 0) },
+    // 与 features.regionStats 同口径的区域聚合，直接喂给 intensity()
+    regions: regionStats(values),
+  };
+}
+
+/**
+ * 判断当前帧是否已经偏离校准时的条件（光照/姿态/取景大幅变化 → 需要重采）。
+ * 只比较会影响 blendshape 数值的条件，不比较情绪相关量。
+ */
+function isDrifted(sample, calibration, thresholds = {}) {
+  if (!sample || !calibration) return { stale: false, reasons: [] };
+  const limits = {
+    brightnessDelta: 35,
+    yawDelta: 5,
+    faceRatioRatio: 0.5,
+    ...thresholds,
+  };
+  const reasons = [];
+
+  if (Number.isFinite(sample.brightness) && Number.isFinite(calibration.brightness)) {
+    if (Math.abs(sample.brightness - calibration.brightness) > limits.brightnessDelta) reasons.push("lighting_changed");
+  }
+  // 注意：必须比较**带符号的原始偏航**。若拿已扣除基线的相对偏航去比绝对基线，
+  // 校准后 yaw 会变成 0，而基线是 0.6，于是立刻判成 pose_changed，导致反复重采。
+  const baseYaw = calibration.yawBaseline?.signed ?? calibration.yaw?.signed ?? 0;
+  const sampleYaw = Number.isFinite(sample.yawSigned)
+    ? sample.yawSigned
+    : Number.isFinite(sample.yaw)
+      ? sample.yaw
+      : null;
+  if (sampleYaw !== null && Number.isFinite(baseYaw)) {
+    if (Math.abs(sampleYaw - baseYaw) > limits.yawDelta) reasons.push("pose_changed");
+  }
+  if (Number.isFinite(sample.faceRatio) && Number.isFinite(calibration.faceRatio?.mean) && calibration.faceRatio.mean > 0) {
+    if (sample.faceRatio / calibration.faceRatio.mean < limits.faceRatioRatio) reasons.push("framing_changed");
+  }
+  return { stale: reasons.length > 0, reasons };
+}
+
 function round3(value) {
   return Math.round(value * 1000) / 1000;
 }
 
 /**
- * 表情八类输出：MediaPipe 的 52 个 ARKit 风格 blendshape → FER+ 八类概率。
+ * 表情输出：MediaPipe 的 52 个 ARKit 风格 blendshape → 标签 + 过程量。
  *
- * 为什么先做规则版：
- *   vision/training 目前只有 fixture（manifest 写明 "No trained facial-expression
- *   weights are available"），现场不能拿假权重冒充分类器。MediaPipe 已经给出
- *   眼、眉、嘴、鼻的动作单元强度，可以先把「动作单元 → 八类」的规则链路跑通，
- *   让面板和对话真正收到 model_result；郭子毅交付真权重后，只需把这里换成
- *   ONNX/XGBoost 推理，事件字段和下游完全不变。
+ * 结构（按《一周技术路线与验收方案》4.7「emotion.js 拆成三个文件」）：
+ *   emotion/features.js  52 维 → 区域聚合 / 左右差 / 强度 / 眨眼
+ *   emotion/affect.js    动作直算 效价·唤醒（不从标签反推）+ 一致性检查
+ *   emotion/events.js    动作事件的生命周期（start / peak / end）
+ *   本文件               薄壳：节流 + EMA + 组装，保持 createEmotionTracker 接口不变
  *
- * 因此 model_version 固定为 blendshape-au-v1，绝不写成训练模型的名字。
- * 标签 id 与 vision/training/labels.json、web/avatar-preview/vision-panel.mjs 一致。
+ * 标签仍来自规则版（blendshape-au-v1）：训练侧目前只有 fixture，不能拿假权重冒充模型。
+ * 郭子毅交付真权重后，通过 classifier 注入替换（见 emotion-model.js），本文件不用改。
  *
- * 本文件不引用 DOM，可在 Node 里直接跑 `node --test`。
+ * 本文件必须只依赖 signals.js 与 emotion/ 下的纯逻辑——它会被拼进 classic worker。
  */
+
+
+
+
 
 
 const EMOTION_MODEL_VERSION = "blendshape-au-v1";
@@ -687,6 +1552,13 @@ const EMOTION_LABEL_IDS = [
 ];
 
 const avg = (map, ...keys) => keys.reduce((sum, key) => sum + (map[key] ?? 0), 0) / keys.length;
+
+/** 52 维原值保留三位小数，避免 JSONL 录制文件过大 */
+function roundMap(map) {
+  const out = {};
+  for (const [key, value] of Object.entries(map)) out[key] = Math.round(value * 1000) / 1000;
+  return out;
+}
 
 /**
  * 单帧 blendshape → 八类概率（已归一化，按分数降序）。
@@ -745,55 +1617,181 @@ function scoreEmotions(faceBlendshapes) {
 }
 
 /**
- * 连续帧的节流 + EMA。模型结果上限 4 Hz；同一 2 秒窗口内标签抖动明显时，
- * 分数会先被平滑掉，不会一帧一个标签刷进对话。
+ * 连续帧的节流 + EMA，并在同一结果里附带过程量。
+ *
+ * `classifier` 可注入（真实模型见 emotion-model.js）；默认规则版。
+ * `baseline` 是 calibrate.js 采到的 52 维个人基线聚合（按区域均值），用于算强度。
+ *
+ * @returns {{t_ms:number, labels:object[], model_version:string, label_version?:string,
+ *   regions?:object, asym?:object, intensity?:object, affect?:object,
+ *   events?:object[], blink?:object, gaze?:object, head?:object,
+ *   emission_status:string, consistency?:object}|null}
  */
 function createEmotionTracker({
   intervalMs = 250,
+  stateIntervalMs = intervalMs,
   smooth = 0.35,
   minScore = 0.4,
+  classifier = null,
+  baseline = null,
+  affect = true,
+  events = true,
+  consistency = true,
+  /** 只在标签变化/置信度跳变时发 model_result，避免 4 Hz 稳定刷屏 */
+  onlyOnChange = true,
 } = {}) {
+  const active = classifier ?? {
+    modelVersion: EMOTION_MODEL_VERSION,
+    labelVersion: "blendshape-au",
+    labelIds: EMOTION_LABEL_IDS,
+    predict: ({ blendshapes }) => scoreEmotions(blendshapes),
+  };
+  const labelIds = active.labelIds ?? EMOTION_LABEL_IDS;
+  const detector = events ? createEventDetector() : null;
+  // 姿态手势（点头/摇头/歪头）与表情事件互不影响，各自维护生命周期
+  const gestures = events ? createGestureDetector() : null;
+
   let smoothed = null;
   let lastEmit = -Infinity;
+  let lastStateEmit = -Infinity;
+  let lastLabel = null;
+  let lastConfidence = 0;
+  let lastEmission = "unknown";
+  // 52 维个人基线（calibrate.js 产出）；没有它时强度用默认静息先验
+  let baselineRegions = null;
+
+  /** 校准完成后注入基线；只保留在内存里（文档 §0.4 隐私约束） */
+  function setBaseline(baseline) {
+    baselineRegions = baseline?.regions ?? null;
+  }
 
   function reset() {
     smoothed = null;
     lastEmit = -Infinity;
+    lastStateEmit = -Infinity;
+    lastLabel = null;
+    lastConfidence = 0;
+    lastEmission = "unknown";
+    detector?.reset();
+    gestures?.reset();
   }
 
   /**
-   * @returns {{t_ms:number, labels:{label_id:string, score:number}[], model_version:string}|null}
-   *   null 表示这一帧不产出可靠结果（无脸、画面质量不足、节流中、证据太弱）。
+   * 双速率输出：
+   *   - 过程量（regions/asym/intensity/affect/events/blink/…）按 stateIntervalMs（默认 12 Hz）
+   *   - 标签（model_result）按 intervalMs（默认 4 Hz），且 onlyOnChange 时只在变化时发
+   *
+   * @param {any} faceBlendshapes MediaPipe 的 Classifications[]
+   * @param {number} t_ms
+   * @param {string} quality
+   * @param {{source?:any, box?:object, gaze?:object, head?:object}} [extras]
    */
-  function update(faceBlendshapes, t_ms, quality = "good") {
-    if (quality !== "good") return null;
-    if (!(t_ms - lastEmit >= intervalMs)) return null;
-    const frame = scoreEmotions(faceBlendshapes);
-    if (frame.length === 0) return null;
+  function update(faceBlendshapes, t_ms, quality = "good", extras = {}) {
+    // 只有完全不可用（没脸/没数据）才不产出；low 仍要给过程量与证据，
+    // 否则低光或轻微偏头会让页面录制与基线报告整段空白
+    if (quality === "unavailable") return null;
 
-    smoothed = smoothed === null
-      ? Object.fromEntries(frame.map((item) => [item.label_id, item.score]))
-      : Object.fromEntries(frame.map((item) => [
-        item.label_id,
-        smooth * (smoothed[item.label_id] ?? item.score) + (1 - smooth) * item.score,
-      ]));
-    const sorted = EMOTION_LABEL_IDS
-      .map((label_id) => ({ label_id, score: smoothed[label_id] }))
-      .sort((a, b) => b.score - a.score);
+    const map = blendshapeMap(faceBlendshapes);
+    const hasMap = Object.keys(map).length > 0;
+    // 规则版没有 blendshape 就等于没脸，直接不产出；注入的真实模型用像素推理，不依赖 map
+    if (!classifier && !hasMap) return null;
+    // 事件每帧都跑（事件需要连续帧才能定起止），输出按 stateIntervalMs 节流
+    const fired = detector ? detector.update({ map, gaze: extras.gaze ?? null, head: extras.head ?? null, t_ms }) : [];
+    // 调度器说这一帧丢手势（降级），就跳过手势分析；脸与表情不受影响
+    const runGestures = gestures && extras.plan?.gesture !== false;
+    const gestured = runGestures ? gestures.update({ head: extras.head ?? null, t_ms }) : [];
 
-    const top = sorted[0];
-    // 规则版知道自己的边界：非中性标签低于阈值时宁可不发，
-    // 面板显示“画面里没有明确表情”，而不是编一个标签。
-    if (top.label_id !== "neutral" && top.score < minScore) return null;
-    lastEmit = t_ms;
+    const stateDue = t_ms - lastStateEmit >= stateIntervalMs;
+    // 标签只在 good 质量下发（低光/偏头时不编情绪）
+    const labelDue = quality === "good" && t_ms - lastEmit >= intervalMs;
+    if (!stateDue && !labelDue) return null;
+
+    let sorted = null;
+    let weak = true;
+    if (labelDue) {
+      const scores = active.predict({ blendshapes: faceBlendshapes, t_ms, quality, ...extras });
+      // 分类器若返回 Promise（真实 ONNX 就是异步的），不能静默当作"没有结果"
+      if (scores && typeof scores.then === "function") {
+        throw new Error(
+          "表情分类器返回了 Promise：当前 tracker 为同步路径，异步推理尚未接入（真实 ONNX 需先做异步改造）"
+        );
+      }
+      if (Array.isArray(scores) && scores.length > 0) {
+        const byId = new Map(scores.map((item) => [item.label_id, item.score]));
+        smoothed = smoothed === null
+          ? Object.fromEntries(byId)
+          : Object.fromEntries(Array.from(byId, ([id, score]) => [
+            id,
+            smooth * (smoothed[id] ?? score) + (1 - smooth) * score,
+          ]));
+        sorted = labelIds
+          .filter((id) => smoothed[id] !== undefined)
+          .map((label_id) => ({ label_id, score: smoothed[label_id] }))
+          .sort((a, b) => b.score - a.score);
+        if (sorted.length === 0) sorted = null;
+        else {
+          const top = sorted[0];
+          weak = top.label_id !== "neutral" && top.score < minScore;
+        }
+      }
+      lastEmit = t_ms;
+    }
+
+    const affectResult = affect ? estimateAffect(map) : null;
+    // 注入了分类器但没有预测结果、也没有事件、连 blendshape 都没有 → 没有任何可报的东西
+    if (!sorted && !fired.length && !hasMap) return null;
+    const labels = sorted && !weak ? sorted.filter((item) => item.score >= 0.05).slice(0, 3) : [];
+    const confidence = labels.length ? labels[0].score : 0;
+    const emission = labels.length ? "ok" : "unknown";
+
+    // 只在"标签变了 / 置信度跳变 / 太久没发"时真正推 model_result
+    let emitModelResult = labels.length > 0;
+    if (emitModelResult && onlyOnChange) {
+      const changed = lastLabel === null
+        || labels[0].label_id !== lastLabel
+        || Math.abs(confidence - lastConfidence) >= 0.15
+        || t_ms - (lastEmit - intervalMs) >= 2000;
+      emitModelResult = changed;
+    }
+    if (emitModelResult) {
+      lastLabel = labels[0].label_id;
+      lastConfidence = confidence;
+      lastEmission = "ok";
+    }
+    lastStateEmit = t_ms;
+
     return {
       t_ms,
-      labels: sorted.filter((item) => item.score >= 0.05).slice(0, 3),
-      model_version: EMOTION_MODEL_VERSION,
+      // 不给标签时保持空数组；调用方只在 emit_model_result 为 true 时才发 model_result
+      labels,
+      emit_model_result: emitModelResult,
+      model_version: active.modelVersion,
+      label_version: active.labelVersion ?? undefined,
+      emission_status: labels.length ? "ok" : lastEmission === "ok" ? "ok" : emission,
+      // FR1 的过程量
+      regions: regionStats(map),
+      // 52 维原值（FR1 要求"保留 52 维原值"）：录制回放、基线核对、答辩证据都靠它
+      values: roundMap(map),
+      asym: asymmetry(map),
+      intensity: intensity(map, baseline?.regions ?? baselineRegions),
+      blink: blinkStats(map),
+      // FR2：动作直算的效价/唤醒 + 与标签的一致性（只报告矛盾，不互相修正）
+      affect: affectResult
+        ? {
+          ...affectResult,
+          source: affectResult.source ?? AFFECT_SOURCE,
+          ...(consistency && !weak && sorted?.length
+            ? { consistency: checkConsistency(affectResult, sorted, { minScore }) }
+            : {}),
+        }
+        : undefined,
+      events: fired.length || gestured.length ? [...fired, ...gestured] : undefined,
+      gaze: extras.gaze ?? undefined,
+      head: extras.head ?? undefined,
     };
   }
 
-  return { update, reset };
+  return { update, reset, setBaseline, classifier: active };
 }
 
 /**
@@ -802,18 +1800,45 @@ function createEmotionTracker({
  * 抽出来的原因：docs/demo-development-baseline.md §1.1 要求视觉检测在 Web Worker 里做，
  * 而 docs/weekend-modules.md §5 的回调形态与线程无关。两条路径必须产出**完全相同**的事件，
  * 所以判定逻辑只留这一份。
+ *
+ * 这里还负责"加载期校准"的生命周期：
+ *   采样 1.5 s → 产出 52 维个人基线 → 之后持续检测条件漂移（光照/姿态/取景），
+ *   漂移持续若干帧就自动重采一次基线（只留内存，不落库）。
  */
 
 
 
 function createPipeline(options = {}) {
   const tracker = createSignalTracker({ thresholds: options.thresholds });
+
   // M2：加载期校准——复用同一条流水线采样，不额外加载模型
-  const calibration =
-    options.calibrateMs > 0
-      ? createCalibration({ durationMs: options.calibrateMs, thresholds: options.thresholds })
-      : null;
+  const calibrationOptions = { durationMs: options.calibrateMs, thresholds: options.thresholds };
+  let calibration = options.calibrateMs > 0 ? createCalibration(calibrationOptions) : null;
   let calibrationReported = false;
+  let calibrationSummary = null;
+  let driftStreak = 0;
+  const driftFrames = Math.max(1, options.driftFrames ?? 5);
+
+  function driftSample(snapshot) {
+    return {
+      brightness: snapshot.brightness,
+      yawSigned: snapshot.yawSigned,
+      faceRatio: snapshot.faceRatio,
+    };
+  }
+
+  /** 漂移持续 driftFrames 帧 → 重新采一次基线（旧基线先留用，新基线到了再替换） */
+  function checkDrift(snapshot) {
+    if (!calibration || !calibrationReported || !calibrationSummary) return;
+    const drift = isDrifted(driftSample(snapshot), calibrationSummary, options.driftThresholds);
+    driftStreak = drift.stale ? driftStreak + 1 : 0;
+    if (driftStreak < driftFrames) return;
+    driftStreak = 0;
+    calibration = createCalibration(calibrationOptions);
+    calibrationReported = false;
+    calibrationSummary = null;
+    options.onCalibrationStale?.(drift.reasons);
+  }
 
   return {
     /**
@@ -821,6 +1846,8 @@ function createPipeline(options = {}) {
      * @returns {{t_ms:number,event:string,quality:string,confidence:number}|null}
      */
     feed(frame) {
+      // 校准窗口内不对外发事件：此时还没有个人基线，"没动"也可能被判成转头
+      const calibrating = Boolean(calibration && !calibrationReported);
       const observation = tracker.push(frame);
       const snapshot = tracker.debug();
 
@@ -828,21 +1855,50 @@ function createPipeline(options = {}) {
         calibration.add({
           t_ms: frame.t_ms,
           face: snapshot.face,
+          quality: snapshot.quality,
           faceRatio: snapshot.faceRatio,
           brightness: snapshot.brightness,
-          yaw: snapshot.yaw,
+          yaw: snapshot.yawSigned ?? snapshot.yaw,
           centerX: snapshot.centerX,
           gazeX: snapshot.gazeX,
+          // 52 维原值：基线靠它才存在（没有 blendshape 时退化为只做画质校准）
+          values: frame.blendshapes ? blendshapeMap(frame.blendshapes) : null,
         });
         if (calibration.done()) {
           calibrationReported = true;
-          options.onCalibration?.(calibration.result());
+          calibrationSummary = calibration.result();
+          // 校准结束：先清掉校准期间的内部状态（否则"校准中已经在转头"会残留），
+          // 再应用个人偏航基线。正脸不等于 0 度，这是每个人的差异。
+          tracker.reset();
+          tracker.setYawBaseline(
+            calibrationSummary?.yawBaseline?.signed ??
+            calibrationSummary?.baseline?.yaw?.signed ??
+            0
+          );
+          options.onCalibration?.(calibrationSummary);
         }
+      } else if (calibration) {
+        checkDrift(snapshot);
       }
 
+      if (calibrating) {
+        // 判据照常回传（页面要显示"校准中"），但不发事件
+        if (options.onDebug) options.onDebug(snapshot, null);
+        return null;
+      }
       if (observation && options.onObservation) options.onObservation(observation);
       // M4：每帧都回调判据快照（与是否发事件无关），供调试面板展示依据
       if (options.onDebug) options.onDebug(snapshot, observation);
+      return observation;
+    },
+
+    /** 扩类/表情结果：label 与 model_version 的约束见 contracts/events.v1.json */
+    pushModelResult(payload) {
+      // 校准还没结束就拿到了表情标签：此时还没有个人基线，先不对外发，
+      // 否则开局会先冒一条 model_result（neutral），看着像"系统自己判断了情绪"
+      if (calibration && !calibrationReported) return null;
+      const observation = tracker.pushModelResult(payload);
+      if (options.onObservation) options.onObservation(observation);
       return observation;
     },
 
@@ -850,20 +1906,35 @@ function createPipeline(options = {}) {
     finishCalibration() {
       if (calibration && !calibrationReported) {
         calibrationReported = true;
-        options.onCalibration?.(calibration.result());
+        calibrationSummary = calibration.result();
+        tracker.reset();
+        tracker.setYawBaseline(
+          calibrationSummary?.yawBaseline?.signed ??
+          calibrationSummary?.baseline?.yaw?.signed ??
+          0
+        );
+        options.onCalibration?.(calibrationSummary);
       }
+    },
+
+    /** 当前的 52 维基线（可能为 null） */
+    /** 是否还在校准窗口内（此时不应发任何事件，包括 model_result） */
+    get calibrating() {
+      return Boolean(calibration && !calibrationReported);
+    },
+
+    get baseline() {
+      return calibrationSummary?.baseline ?? null;
+    },
+
+    /** 偏航基线（只要校准期间看到过脸就有） */
+    get yawBaseline() {
+      return calibrationSummary?.yawBaseline ?? null;
     },
 
     /** 最近一帧的判据快照 */
     debug() {
       return tracker.debug();
-    },
-
-    /** 扩类分类器结果；label 与 model_version 的约束见 contracts/events.v1.json */
-    pushModelResult(payload) {
-      const observation = tracker.pushModelResult(payload);
-      if (options.onObservation) options.onObservation(observation);
-      return observation;
     },
 
     reset() {
@@ -872,6 +1943,139 @@ function createPipeline(options = {}) {
 
     get state() {
       return tracker.state;
+    },
+  };
+}
+
+/**
+ * 分时调度：脸每帧、手势每 2–3 帧、姿态每 3–5 帧；掉帧时**先丢姿态、再丢手势**。
+ *
+ * 对应文档 4.1 第 3 条。当前运行时只有"脸"这一路（MediaPipe 一次给出 blendshape + 头姿 + 视线），
+ * 手势与姿态分析尚未接入，所以这个模块**先把接口定下来**：
+ *   - 未来接入手势/姿态分析时，把 `plan()` 的结果当作"这一帧要不要跑"的依据即可；
+ *   - `degrade()` 在单帧耗时超预算时调用，按"姿态 → 手势"的顺序减负，脸永远不丢。
+ *
+ * 纯函数式状态机，不依赖计时器，方便单测。
+ */
+
+const DEFAULT_SCHEDULE = Object.freeze({
+  /** 脸：每帧都跑（FR1 要求 12–15 Hz，脸不能降频） */
+  faceEvery: 1,
+  /** 姿态：每 3 帧一次 */
+  poseEvery: 3,
+  /** 手势：每 2 帧一次 */
+  gestureEvery: 2,
+});
+
+/** 降级顺序：0=正常，1=丢姿态，2=姿态+手势都丢 */
+const DROP_ORDER = Object.freeze(["pose", "gesture"]);
+
+function createFrameScheduler({ schedule = {}, maxLevel = DROP_ORDER.length } = {}) {
+  const every = { ...DEFAULT_SCHEDULE, ...(schedule ?? {}) };
+  let index = 0;
+  let level = 0;
+
+  function reset() {
+    index = 0;
+    level = 0;
+  }
+
+  /**
+   * 这一帧要跑哪些分析。
+   * @returns {{face:boolean, pose:boolean, gesture:boolean, level:number, index:number}}
+   */
+  function plan() {
+    const current = index;
+    index += 1;
+
+    // 正常情况（level 0）：每帧全跑。
+    // 原因是文档同时要求「姿态每 3–5 帧」和「事件 P95 ≤300 ms」——
+    // 按 3 帧节奏转头要两帧才触发，延迟会超 300 ms，所以只在降级时才抽帧。
+    if (level === 0) {
+      return { face: true, pose: true, gesture: true, level, index: current };
+    }
+    if (level === 1) {
+      // 一级降级：优先丢姿态 → 姿态改为每 3 帧
+      const pose = current % Math.max(1, every.poseEvery) === 0;
+      return { face: true, pose, gesture: true, level, index: current };
+    }
+    // 二级：姿态和手势都丢，只剩脸（脸永远不丢）
+    return { face: true, pose: false, gesture: false, level, index: current };
+  }
+
+  /** 超预算：按姿态 → 手势的顺序减负（脸永远保留） */
+  function degrade() {
+    level = Math.min(maxLevel, level + 1);
+    return level;
+  }
+
+  /** 恢复：反向逐级恢复 */
+  function recover() {
+    level = Math.max(0, level - 1);
+    return level;
+  }
+
+  return {
+    plan,
+    degrade,
+    recover,
+    reset,
+    get level() {
+      return level;
+    },
+    /** 当前被丢掉的分析（供日志/答辩展示） */
+    get dropped() {
+      return DROP_ORDER.slice(0, level);
+    },
+  };
+}
+
+/**
+ * 预算调节器：根据每帧耗时决定是否降级。
+ *
+ * 为什么需要它：文档同时要求「姿态每 3–5 帧」与「事件 P95 ≤300 ms」。
+ * 按 3 帧节奏，转头要连续 2 帧才触发，延迟会超过 300 ms。
+ * 所以正常情况**每帧都跑**（保延迟），只有在持续超预算时才按 DROP_ORDER 减负：
+ * 先丢姿态（降到每 3 帧），再丢手势，脸永远不丢。
+ */
+function createBudgetGovernor({ budgetMs = 90, degradeAfter = 6, recoverAfter = 30 } = {}) {
+  let level = 0;
+  let slowStreak = 0;
+  let fastStreak = 0;
+
+  return {
+    /** 喂一帧的耗时（毫秒），返回当前降级级别 0..2 */
+    sample(elapsedMs) {
+      if (elapsedMs > budgetMs) {
+        slowStreak += 1;
+        fastStreak = 0;
+        if (slowStreak >= degradeAfter) {
+          level = Math.min(DROP_ORDER.length, level + 1);
+          slowStreak = 0;
+        }
+      } else if (elapsedMs < budgetMs * 0.6) {
+        fastStreak += 1;
+        slowStreak = 0;
+        if (fastStreak >= recoverAfter) {
+          level = Math.max(0, level - 1);
+          fastStreak = 0;
+        }
+      } else {
+        slowStreak = 0;
+        fastStreak = 0;
+      }
+      return level;
+    },
+    get level() {
+      return level;
+    },
+    get dropped() {
+      return DROP_ORDER.slice(0, level);
+    },
+    reset() {
+      level = 0;
+      slowStreak = 0;
+      fastStreak = 0;
     },
   };
 }
@@ -892,6 +2096,8 @@ function createPipeline(options = {}) {
 var visionLandmarker = null;
 var visionPipeline = null;
 var visionEmotion = null;
+var visionScheduler = null;
+var visionGovernor = null;
 var visionProbe = null;
 var visionProbeCtx = null;
 var visionConfig = null;
@@ -947,6 +2153,11 @@ async function visionInit(config) {
     calibrateMs: config.calibrateMs || 0,
     onCalibration: function (result) {
       self.postMessage({ type: "calibration", result: result });
+      // 52 维基线喂给强度计算（若表情模块已建好）
+      if (visionEmotion && result && result.baseline) visionEmotion.setBaseline(result.baseline);
+    },
+    onCalibrationStale: function (reasons) {
+      self.postMessage({ type: "calibrationStale", reasons: reasons });
     },
     onObservation: function (observation) {
       self.postMessage({ type: "observation", observation: observation });
@@ -955,7 +2166,17 @@ async function visionInit(config) {
   // 表情规则分类和主线程共用 emotion.js（已拼进本脚本）；真权重接入后换这里即可。
   visionEmotion = config.emotion === false ? null : createEmotionTracker({
     intervalMs: config.emotionIntervalMs,
+    stateIntervalMs: config.emotionStateIntervalMs || config.emotionIntervalMs,
     minScore: config.emotionMinScore,
+  });
+  // 若校准在表情模块创建之前就已产出（极短窗口），补一次
+  if (visionEmotion && visionPipeline.baseline) visionEmotion.setBaseline(visionPipeline.baseline);
+  // 分时调度（与主线程同一套语义）：正常每帧全跑，超预算才丢姿态/手势
+  visionScheduler = createFrameScheduler({ schedule: config.schedule });
+  visionGovernor = createBudgetGovernor({
+    budgetMs: config.budgetMs || (1000 / Math.max(6, config.fps || 12)) * 1.3,
+    degradeAfter: config.degradeAfter || 6,
+    recoverAfter: config.recoverAfter || 30,
   });
   visionStage("pipeline", t, t0);
 
@@ -1015,28 +2236,58 @@ self.onmessage = async function (event) {
     var tMs = message.t_ms;
     if (!visionLandmarker || !visionPipeline) {
       if (bitmap && bitmap.close) bitmap.close();
-      self.postMessage({ type: "tick", t_ms: tMs });
+      self.postMessage({ type: "tick", t_ms: tMs, level: visionScheduler ? visionScheduler.level : 0 });
       return;
     }
     try {
+      var inferStart = performance.now();
       var result = visionLandmarker.detectForVideo(bitmap, tMs);
+      var elapsed = performance.now() - inferStart;
+      var level = visionGovernor ? visionGovernor.sample(elapsed) : 0;
+      while (visionScheduler && visionScheduler.level < level) visionScheduler.degrade();
+      while (visionScheduler && visionScheduler.level > level) visionScheduler.recover();
+      var plan = visionScheduler ? visionScheduler.plan() : { face: true, pose: true, gesture: true };
       var face = result && result.faceLandmarks && result.faceLandmarks[0] ? result.faceLandmarks[0] : null;
       var frame = {
         t_ms: tMs,
         landmarks: face,
         blendshapes: result ? result.faceBlendshapes : null,
         brightness: face ? visionEstimateBrightness(bitmap) : null,
+        plan: plan,
       };
       visionPipeline.feed(frame);
       if (visionEmotion && frame.blendshapes) {
         var snapshot = visionPipeline.debug();
-        var model = visionEmotion.update(frame.blendshapes, tMs, snapshot.quality);
-        if (model) visionPipeline.pushModelResult({
-          t_ms: model.t_ms,
-          labels: model.labels,
-          model_version: model.model_version,
-          quality: snapshot.quality,
+        var head = null;
+        try { head = headPose(face); } catch (e) { head = null; }
+        var gaze = null;
+        try { gaze = eyeGaze(face); } catch (e) { gaze = null; }
+        var model = visionEmotion.update(frame.blendshapes, tMs, snapshot.quality, {
+          gaze: gaze,
+          head: head,
+          plan: plan,
         });
+        // 弱证据不发 model_result（labels 必须非空；未知结果不触发分类反馈）
+        // 12 Hz 过程量回传：页面录制基线报告需要（只在页面传了 onEmotion 时才开）
+        if (model && visionConfig && visionConfig.stateStream) {
+          self.postMessage({ type: "state", state: Object.assign({}, model, { quality: snapshot.quality }) });
+        }
+        if (model && model.emit_model_result && model.labels.length > 0) {
+          var payload = {
+            t_ms: model.t_ms,
+            labels: model.labels,
+            model_version: model.model_version,
+            quality: snapshot.quality,
+          };
+          var extended = [
+            "regions", "asym", "intensity", "affect", "events", "blink", "gaze", "head",
+            "emission_status", "label_version", "source",
+          ];
+          for (var i = 0; i < extended.length; i++) {
+            if (model[extended[i]] !== undefined) payload[extended[i]] = model[extended[i]];
+          }
+          visionPipeline.pushModelResult(payload);
+        }
       }
       // M4：页面开了调试面板时才回传判据快照
       if (visionConfig && visionConfig.debug) {
@@ -1049,7 +2300,7 @@ self.onmessage = async function (event) {
       });
     } finally {
       if (bitmap && bitmap.close) bitmap.close();
-      self.postMessage({ type: "tick", t_ms: tMs });
+      self.postMessage({ type: "tick", t_ms: tMs, level: visionScheduler ? visionScheduler.level : 0 });
     }
   }
 };

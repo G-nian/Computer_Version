@@ -10,6 +10,8 @@
  * 纯逻辑，不碰 DOM；采样由 index.js 的逐帧循环喂进来（复用同一个模型，不额外加载）。
  */
 
+import { regionStats } from "./emotion/features.js";
+
 export const DEFAULT_CALIBRATION = {
   /** 采样窗口，落在基线要求的 1–2 秒内 */
   durationMs: 1500,
@@ -36,11 +38,14 @@ export function createCalibration(options = {}) {
     samples.push({
       t_ms: sample.t_ms,
       face: Boolean(sample.face),
+      quality: sample.quality ?? (sample.face ? "good" : "unavailable"),
       faceRatio: Number.isFinite(sample.faceRatio) ? sample.faceRatio : 0,
       brightness: Number.isFinite(sample.brightness) ? sample.brightness : null,
       yaw: Number.isFinite(sample.yaw) ? sample.yaw : 0,
       centerX: Number.isFinite(sample.centerX) ? sample.centerX : 0.5,
       gazeX: Number.isFinite(sample.gazeX) ? sample.gazeX : null,
+      // 52 维原值（可选）：有它才能算个人基线；没有则只做画质校准
+      values: sample.values && typeof sample.values === "object" ? sample.values : null,
     });
     if (sample.t_ms - startedAt >= settings.durationMs) finished = true;
   }
@@ -117,6 +122,15 @@ export function summarize(samples, options = {}) {
 
   const verdict = reasons.length === 0 ? "good" : reasons.includes("face_too_small") || reasons.includes("turned_away") ? "unavailable" : "low";
 
+  // 52 维个人基线：只在"好帧"上取中位数（中位数抗单帧抖动与偶发怪表情）
+  const baseline = buildBaseline(faces, settings);
+  // 头部偏航基线：只看"有脸"的帧，不看质量——否则质量被判 low 时永远采不到 good 帧，
+  // 基线就永远建立不起来（实测会死锁：偏头→low→没有基线→一直偏头）
+  const yawBaseline = {
+    mean: round3(mean(faces.map((sample) => Math.abs(sample.yaw))) ?? 0),
+    signed: round3(mean(faces.map((sample) => sample.yaw)) ?? 0),
+  };
+
   /** 给页面的动作建议（角色初始注视与构图） */
   const guidance = {
     distance: faceRatio.mean < 0.03 ? "far" : faceRatio.mean > 0.28 ? "near" : "ok",
@@ -143,11 +157,85 @@ export function summarize(samples, options = {}) {
     centerX,
     gazeX,
     guidance,
+    /** 52 维个人基线（供 intensity 使用）；没有 blendshape 时为 null */
+    baseline,
+    /** 偏航基线：只要看到脸就有，用来消除"天生偏头" */
+    yawBaseline,
     advice:
       verdict === "good"
         ? "画面可用，可从首轮起让视觉参与话轮判定。"
         : "画面质量不足，建议先按音频与文本策略开场，等用户调整后再让视觉参与。",
   };
+}
+
+/**
+ * 52 维个人基线：对"好帧"逐维取中位数，再聚合成四区域的 mean/peak。
+ * 只保留在内存里，不落库（文档 §0.4 隐私硬约束）。
+ */
+function buildBaseline(faces, settings) {
+  const withValues = faces.filter((sample) => sample.values);
+  const goodFrames = withValues.filter((sample) => sample.quality === "good");
+  // 好帧优先；但如果一个人的正脸本身被判 low（偏头/偏暗），好帧可能一帧都没有，
+  // 这时退化为"有原值的帧"，否则基线永远建立不起来（偏头 → low → 无基线 死锁）
+  const chosen = goodFrames.length >= Math.min(3, settings.minFrames) ? goodFrames : withValues;
+  if (chosen.length < Math.min(3, settings.minFrames)) return null;
+
+  const keys = new Set();
+  for (const frame of chosen) for (const key of Object.keys(frame.values)) keys.add(key);
+
+  const values = {};
+  for (const key of keys) {
+    const series = chosen
+      .map((frame) => frame.values[key])
+      .filter((value) => Number.isFinite(value))
+      .sort((a, b) => a - b);
+    if (!series.length) continue;
+    values[key] = round3(series[Math.floor(series.length / 2)]);
+  }
+  if (Object.keys(values).length === 0) return null;
+
+  return {
+    frames: chosen.length,
+    values,
+    // 头部偏航：mean 是 |yaw| 的均值，signed 用来做个人基线偏移
+    yaw: { mean: round3(mean(faces.map((s) => Math.abs(s.yaw))) ?? 0), signed: round3(mean(faces.map((s) => s.yaw)) ?? 0) },
+    // 与 features.regionStats 同口径的区域聚合，直接喂给 intensity()
+    regions: regionStats(values),
+  };
+}
+
+/**
+ * 判断当前帧是否已经偏离校准时的条件（光照/姿态/取景大幅变化 → 需要重采）。
+ * 只比较会影响 blendshape 数值的条件，不比较情绪相关量。
+ */
+export function isDrifted(sample, calibration, thresholds = {}) {
+  if (!sample || !calibration) return { stale: false, reasons: [] };
+  const limits = {
+    brightnessDelta: 35,
+    yawDelta: 5,
+    faceRatioRatio: 0.5,
+    ...thresholds,
+  };
+  const reasons = [];
+
+  if (Number.isFinite(sample.brightness) && Number.isFinite(calibration.brightness)) {
+    if (Math.abs(sample.brightness - calibration.brightness) > limits.brightnessDelta) reasons.push("lighting_changed");
+  }
+  // 注意：必须比较**带符号的原始偏航**。若拿已扣除基线的相对偏航去比绝对基线，
+  // 校准后 yaw 会变成 0，而基线是 0.6，于是立刻判成 pose_changed，导致反复重采。
+  const baseYaw = calibration.yawBaseline?.signed ?? calibration.yaw?.signed ?? 0;
+  const sampleYaw = Number.isFinite(sample.yawSigned)
+    ? sample.yawSigned
+    : Number.isFinite(sample.yaw)
+      ? sample.yaw
+      : null;
+  if (sampleYaw !== null && Number.isFinite(baseYaw)) {
+    if (Math.abs(sampleYaw - baseYaw) > limits.yawDelta) reasons.push("pose_changed");
+  }
+  if (Number.isFinite(sample.faceRatio) && Number.isFinite(calibration.faceRatio?.mean) && calibration.faceRatio.mean > 0) {
+    if (sample.faceRatio / calibration.faceRatio.mean < limits.faceRatioRatio) reasons.push("framing_changed");
+  }
+  return { stale: reasons.length > 0, reasons };
 }
 
 function round3(value) {

@@ -31,6 +31,8 @@ export function attachVision({
   seqStart = 0,
   options = {},
   starter = defaultStarter,
+  /** 契约版本：1 只发契约声明的字段；2 才带过程量（需服务端已升版） */
+  contractVersion = 1,
 } = {}) {
   if (!video) throw new Error("attachVision: 需要页面已获准并播放中的 video 元素");
   if (typeof send !== "function") throw new Error("attachVision: send 必须是函数");
@@ -62,7 +64,7 @@ export function attachVision({
       (observation) => {
         if (disposed) return;
         try {
-          const frame = toVisionFrame(observation, { sessionId, seq: counter.next() });
+          const frame = toVisionFrame(observation, { sessionId, seq: counter.next() }, { contractVersion });
           // send 返回 false 表示页面已断开：停止观察，等重连后由页面重新 attach
           const ok = send(frame);
           if (ok === false) {

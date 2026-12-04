@@ -1,0 +1,224 @@
+# 视觉系统接口（双向接入）
+
+版本：`VISION_API_VERSION = 1`（`vision/runtime/api.js`）
+适用：`vision/runtime` 全部模块；页面接入方、模型提供方、契约维护方。
+
+本文档回答两件事：
+
+1. **别人怎么接进这个系统**（页面/其他模块消费视觉结果）；
+2. **系统怎么接别人的交付物**（模型、契约、手势分析），以及对方完成后**需要改哪些地方**、
+   前置条件是什么（有些不是「改一行」，而是「服务端先升版」）。
+
+---
+
+## 一、别人接进系统
+
+### 1.1 页面 / 其他模块：用门面
+
+```js
+import { createVisionSystem } from "./api.js";
+
+const system = createVisionSystem(videoElement, {
+  onObservation: (obs) => {},      // 行为事件 / model_result（离散，带 seq 的那条流）
+  onState: (state) => {},          // 12 Hz 过程量（regions/asym/intensity/affect/events）
+  onCalibration: (result) => {},   // 1.5 s 校准结论（含 52 维基线）
+  onError: (message) => {},
+});
+
+await system.start();              // 等价于 startVision(...)
+
+// ⚠️ 注意：门面/startVision **不读** contractVersion。
+// contractVersion 属于"组帧/发送"环节，只有 attachVision 与 createTransportAdapter 认它；
+// 把 contractVersion 传进 createVisionSystem 不会生效（见 2.2 节）。
+system.capabilities;               // { processState, affectState, realModel, gestures }
+system.state;                      // 最近一次过程量
+system.calibration;                // 最近一次校准
+const off = system.subscribe((state) => {});   // 订阅 12 Hz 过程量
+await system.stop();
+```
+
+### 1.2 只有事件、不需要过程量：`attachVision`
+
+```js
+import { attachVision } from "./attach.js";
+const stop = attachVision({ video, send, sessionId, now });
+```
+
+`attach.js` 负责补协议头与 `seq`，并把观察值发给你的传输层（不经页面）。
+
+### 1.3 演示页（demo.html）的桥
+
+页面只暴露一个对象，其他模块从这里进：
+
+```js
+window.visionDemo = {
+  states,                    // 最近一次会话的过程量
+  recording,                 // 正在记录的数组
+  report(),                  // 基线指标对象
+  subscribe(handler),        // 订阅 12 Hz 过程量
+};
+```
+
+### 1.4 字段口径（消费方需要知道）
+
+| 字段 | 出现位置 | 说明 |
+| --- | --- | --- |
+| `event/quality/confidence/seq/t_ms` | 所有事件 | 契约 v1 已有 |
+| `labels[] / model_version` | `model_result` | 标签 id 与 `vision/training/labels.json` 一致 |
+| `emission_status` | `model_result` | `ok` / `unknown`（`unknown` 表示"没看清"，此时 labels 为空） |
+| `regions/asym/intensity/affect/events/blink` | 12 Hz 过程量 | 见 `docs/contract-v2-proposal.md` |
+| `affect.source` | 过程量 | 固定 `blendshape-au-v2`：**动作直算**，不是标签反推 |
+
+---
+
+## 二、系统接别人的交付物
+
+三个插槽，全部在 `api.js` 里声明与校验（`ADAPTER_CONTRACTS`）。
+
+### 2.1 模型插槽（郭子毅）
+
+契约：`{ modelVersion, predict({blendshapes, source, box, t_ms}) → [{label_id, score}], labelVersion?, labelIds? }`
+
+交付后要改的只有一处：
+
+```js
+// 现在（占位）：规则版
+const system = createVisionSystem(video, callbacks, { emotion: true });
+
+// 交付后：注入真实模型（权重包先过 validateBundle）
+const classifier = createOnnxClassifier({
+  manifest,
+  labels,
+  ort,
+  session,
+  // 输入/输出名来自 manifest.io（或显式传 inputName/outputName），不写死
+});
+const system = createVisionSystem(video, callbacks, {
+  emotionClassifier: classifier,  // ← 唯一改动
+  useWorker: false,               // 真实模型依赖 ESM 运行时，只能主线程
+});
+```
+
+> ⚠️ **当前限制（已知，需改造）**：`onnxruntime-web` 的 `session.run()` 返回 **Promise**，
+> 而 tracker 与帧循环目前是**同步**的。为了让"接上了但不生效"变成"接上了立刻报错"：
+> · `createOnnxClassifier` 检测到 Promise 会抛明确错误（不再静默不发标签）；
+> · 注入的任意 classifier 若返回 Promise，`emotion.update()` 也会抛错。
+>
+> 即：**本版本只完成结构校验与同步适配器验证**；真实权重接入前需要把 classifier/tracker
+> 改成异步并贯通主线程与 Worker 帧循环。在完成异步改造前，请不要直接注入真实 session。
+
+### 2.2 契约插槽（陈尧武）
+
+契约：`{ send(frame), contractVersion, serverSupportsAffectState, sessionId, seq }`
+**适配器负责组帧**：调用方给裸 `observation`，适配器补 `v/type/session_id/seq` 并按契约裁剪后
+才调用 `send(frame)`；也可以直接把已组好的帧传进来（会先校验）。
+
+```js
+import { createTransportAdapter } from "./api.js";
+import { createSeqCounter } from "./emit.js";
+
+const transport = createTransportAdapter({
+  contractVersion: 1,                 // 服务端升版后才改成 2
+  serverSupportsAffectState: false,   // 服务端真的支持了才置 true，否则不发
+  sessionId,                          // 组帧必需
+  seq: createSeqCounter(0),           // 序号来源：数字 / 计数器 / 函数
+  send: (frame) => socket.send(JSON.stringify(frame)),  // 收到的一定是完整帧
+});
+
+// 裸 observation 直接交给适配器即可（不需要自己拼 v/type/seq）
+onObservation: (obs) => transport.sendObservation(obs)
+
+// 12 Hz 过程量（仅 v2 且服务端已支持时才会真正发出）
+const off = system.subscribe((state) => transport.sendState(state));
+```
+
+如果页面已经有 `attachVision`（它自己会组帧），把 `send` 接到适配器也行——
+`sendObservation` 识别到完整帧后会**校验**而不是重复组帧：
+
+```js
+attachVision({ video, sessionId, contractVersion: 1, send: (frame) => transport.sendObservation(frame) });
+```
+
+**v1 帧只带契约声明的字段**：`toVisionFrame(obs, ctx)` 默认 `contractVersion=1`，
+会裁掉 `regions/asym/intensity/affect/events/blink/gaze/head/emission_status/label_version`
+以及生命周期字段（`phase/start_ms/peak_ms/peak_value/end_ms/duration_ms`）。
+这些字段只在 `contractVersion>=2` 时写入（`vision/tests/emit-contract.test.mjs` 有断言：
+v1 帧 key 集合与 `contracts/events.v1.json` 的 `common + required + optional` **完全一致**）。
+
+**跨语言验证**：`vision/tools/make_transport_frames.mjs` 用真实适配器产出三类帧，
+`vision/tests/test_transport_frames.py` 把它们交给真实的 `validate_message` 与
+`app.transport.parse_frame`，断言不报错且字段不越界（而不是只断言"对象传进去了"）。
+
+行为差异（已实现并有测试）：
+
+| contractVersion | serverSupportsAffectState | 行为事件 | `affect_state` |
+| --- | --- | --- | --- |
+| 1（当前） | — | 组帧后发出 | **客户端不发**（服务端会拒绝：枚举里没有它） |
+| 2 | false（默认） | 组帧后发出 | **仍不发**（防误发导致每帧 `session.error`） |
+| 2 | true | 组帧后发出 | 转成合法帧发出（需服务端已加枚举/字段） |
+
+### 2.3 分析插槽（手势/姿态，未定归属）
+
+契约：`{ id, run({landmarks, matrix, t_ms}) → 事件数组, everyN? }`
+
+```js
+const gesture = createAnalysisProvider({
+  id: "gesture",
+  everyN: 2,                       // 手势每 2 帧
+  run: ({ landmarks, t_ms }) => {
+    // 只返回本模块认定的事件；合并进事件流由调用方负责
+    return [{ event: "model_result", labels: [...], model_version: "gesture-rules-v1", t_ms, quality: "good", confidence: 0.6 }];
+  },
+});
+```
+
+调度顺序由 `scheduler.js` 给出（脸每帧、姿态每 3 帧、手势每 2 帧；掉帧先丢姿态）。
+
+---
+
+## 三、就绪条件表
+
+| 交付物 | 提供方 | 我们这边状态 | 对方完成后要改 |
+| --- | --- | --- | --- |
+| 真实表情/扩类权重 | 郭子毅 | 预处理、权重包校验、可注入接口、体检页全就绪 | 构造 `createOnnxClassifier(...)`，通过 `emotionClassifier` 传入（并置 `useWorker:false`） |
+| 契约 v2（`affect_state` + 新字段） | 陈尧武 | 客户端就绪：帧构造/校验/适配器 + **跨语言拒绝验证**；服务端未启用 | 服务端先加枚举与字段，再同时打开 `contractVersion: 2` + `serverSupportsAffectState: true` |
+| 手势/姿态模型或规则 | 待定 | 调度器 + 分析插槽 + 测试就绪 | 实现 `run()` 并注册 |
+| 10 分钟录像 | 王杰本人 | 回放台 + 页面一键报告就绪 | 录一段放进 `vision/recordings/` |
+
+## 四、版本与兼容
+
+- `VISION_API_VERSION` 在插槽语义变化时 +1；
+- 契约版本独立于接口版本：接口 v1 支持 `contractVersion` 1 与 2，但 **2 必须有服务端配合**
+  （`affect_state` 不在 v1 枚举里，发了会被 `validate_message` 判非法并回 `session.error`）；
+- 跨语言证据：`vision/tests/test_contract_v2_gate.py`（v2 帧必被拒绝；合法事件的多余字段才被忽略）；
+- 所有插槽都会在**构造时校验**（缺字段直接抛错），避免"接上了但静默不生效"。
+
+## 五、权重包就绪体检（郭子毅交付当天用它验收）
+
+```powershell
+node vision/tools/model_readiness.mjs --bundle <权重包目录>
+```
+
+逐项输出：
+
+| 检查 | 通过条件 |
+| --- | --- |
+| `manifest.json` | 可解析，`kind` 为 `resnet18` |
+| `labels.json` | 可解析，`label_version` 与 manifest 一致 |
+| `weights 文件` | 存在，且 SHA-256 与 manifest 一致 |
+| `结构校验` | 与 `check-manifest` 同规则（预处理/阈值/label_order/SHA-256） |
+| `推理链路` | 用假运行时跑一次 224×224 NCHW 推理，类别数/顺序正确 |
+| `归一化` | ImageNet mean/std 与训练侧一致 |
+
+结论只有两种：`✅ 结构就绪`（退出码 0）或 `⚠️ 尚不可推理` + **还缺什么**清单。
+
+> 体检里的「推理链路」用的是**同步假运行时**。`onnxruntime-web` 的真实 `run()` 返回 Promise，
+> 当前 tracker 是同步路径：注入真实 session 会**显式报错**，不会静默不发标签。
+> 异步改造完成前，"结构就绪"不等于"可以直接上线"。
+
+仓库里有两份夹具可直接对照：
+
+```powershell
+node vision/tools/model_readiness.mjs --bundle vision/training                        # fixture 包 → 报告"还缺真实权重"
+node vision/tools/model_readiness.mjs --bundle vision/tests/fixtures/bundle-resnet   # 结构齐全 → 全绿，证明链路就绪
+```

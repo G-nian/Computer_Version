@@ -97,3 +97,26 @@ test("pipeline.pushModelResult 透传并遵守契约", () => {
   assert.equal(seen.length, 1);
   assert.throws(() => pipeline.pushModelResult({ t_ms: 1, labels: [], model_version: "x" }));
 });
+
+test("校准期间不推 model_result：开局不会先冒一条 neutral", () => {
+  const seen = [];
+  const pipeline = createPipeline({ calibrateMs: 200, onObservation: (o) => seen.push(o) });
+  const payload = {
+    t_ms: 100,
+    labels: [{ label_id: "neutral", score: 0.9 }],
+    model_version: "blendshape-au-v1",
+  };
+
+  assert.equal(pipeline.calibrating, true, "刚开始应处于校准中");
+  assert.equal(pipeline.pushModelResult(payload), null, "校准期应丢弃");
+  assert.equal(seen.length, 0);
+
+  // 喂满校准窗口
+  const base = { landmarks: centeredFace(), blendshapes: blend([["jawOpen", 0.01]]), brightness: 130 };
+  for (let t = 0; t <= 300; t += 50) pipeline.feed({ ...base, t_ms: t });
+  assert.equal(pipeline.calibrating, false, "校准应已结束");
+
+  const observation = pipeline.pushModelResult({ ...payload, t_ms: 400 });
+  assert.equal(observation?.event, "model_result");
+  assert.equal(seen.length, 1);
+});

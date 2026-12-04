@@ -14,6 +14,8 @@
 var visionLandmarker = null;
 var visionPipeline = null;
 var visionEmotion = null;
+var visionScheduler = null;
+var visionGovernor = null;
 var visionProbe = null;
 var visionProbeCtx = null;
 var visionConfig = null;
@@ -69,6 +71,11 @@ async function visionInit(config) {
     calibrateMs: config.calibrateMs || 0,
     onCalibration: function (result) {
       self.postMessage({ type: "calibration", result: result });
+      // 52 维基线喂给强度计算（若表情模块已建好）
+      if (visionEmotion && result && result.baseline) visionEmotion.setBaseline(result.baseline);
+    },
+    onCalibrationStale: function (reasons) {
+      self.postMessage({ type: "calibrationStale", reasons: reasons });
     },
     onObservation: function (observation) {
       self.postMessage({ type: "observation", observation: observation });
@@ -77,7 +84,17 @@ async function visionInit(config) {
   // 表情规则分类和主线程共用 emotion.js（已拼进本脚本）；真权重接入后换这里即可。
   visionEmotion = config.emotion === false ? null : createEmotionTracker({
     intervalMs: config.emotionIntervalMs,
+    stateIntervalMs: config.emotionStateIntervalMs || config.emotionIntervalMs,
     minScore: config.emotionMinScore,
+  });
+  // 若校准在表情模块创建之前就已产出（极短窗口），补一次
+  if (visionEmotion && visionPipeline.baseline) visionEmotion.setBaseline(visionPipeline.baseline);
+  // 分时调度（与主线程同一套语义）：正常每帧全跑，超预算才丢姿态/手势
+  visionScheduler = createFrameScheduler({ schedule: config.schedule });
+  visionGovernor = createBudgetGovernor({
+    budgetMs: config.budgetMs || (1000 / Math.max(6, config.fps || 12)) * 1.3,
+    degradeAfter: config.degradeAfter || 6,
+    recoverAfter: config.recoverAfter || 30,
   });
   visionStage("pipeline", t, t0);
 
@@ -137,28 +154,58 @@ self.onmessage = async function (event) {
     var tMs = message.t_ms;
     if (!visionLandmarker || !visionPipeline) {
       if (bitmap && bitmap.close) bitmap.close();
-      self.postMessage({ type: "tick", t_ms: tMs });
+      self.postMessage({ type: "tick", t_ms: tMs, level: visionScheduler ? visionScheduler.level : 0 });
       return;
     }
     try {
+      var inferStart = performance.now();
       var result = visionLandmarker.detectForVideo(bitmap, tMs);
+      var elapsed = performance.now() - inferStart;
+      var level = visionGovernor ? visionGovernor.sample(elapsed) : 0;
+      while (visionScheduler && visionScheduler.level < level) visionScheduler.degrade();
+      while (visionScheduler && visionScheduler.level > level) visionScheduler.recover();
+      var plan = visionScheduler ? visionScheduler.plan() : { face: true, pose: true, gesture: true };
       var face = result && result.faceLandmarks && result.faceLandmarks[0] ? result.faceLandmarks[0] : null;
       var frame = {
         t_ms: tMs,
         landmarks: face,
         blendshapes: result ? result.faceBlendshapes : null,
         brightness: face ? visionEstimateBrightness(bitmap) : null,
+        plan: plan,
       };
       visionPipeline.feed(frame);
       if (visionEmotion && frame.blendshapes) {
         var snapshot = visionPipeline.debug();
-        var model = visionEmotion.update(frame.blendshapes, tMs, snapshot.quality);
-        if (model) visionPipeline.pushModelResult({
-          t_ms: model.t_ms,
-          labels: model.labels,
-          model_version: model.model_version,
-          quality: snapshot.quality,
+        var head = null;
+        try { head = headPose(face); } catch (e) { head = null; }
+        var gaze = null;
+        try { gaze = eyeGaze(face); } catch (e) { gaze = null; }
+        var model = visionEmotion.update(frame.blendshapes, tMs, snapshot.quality, {
+          gaze: gaze,
+          head: head,
+          plan: plan,
         });
+        // 弱证据不发 model_result（labels 必须非空；未知结果不触发分类反馈）
+        // 12 Hz 过程量回传：页面录制基线报告需要（只在页面传了 onEmotion 时才开）
+        if (model && visionConfig && visionConfig.stateStream) {
+          self.postMessage({ type: "state", state: Object.assign({}, model, { quality: snapshot.quality }) });
+        }
+        if (model && model.emit_model_result && model.labels.length > 0) {
+          var payload = {
+            t_ms: model.t_ms,
+            labels: model.labels,
+            model_version: model.model_version,
+            quality: snapshot.quality,
+          };
+          var extended = [
+            "regions", "asym", "intensity", "affect", "events", "blink", "gaze", "head",
+            "emission_status", "label_version", "source",
+          ];
+          for (var i = 0; i < extended.length; i++) {
+            if (model[extended[i]] !== undefined) payload[extended[i]] = model[extended[i]];
+          }
+          visionPipeline.pushModelResult(payload);
+        }
       }
       // M4：页面开了调试面板时才回传判据快照
       if (visionConfig && visionConfig.debug) {
@@ -171,7 +218,7 @@ self.onmessage = async function (event) {
       });
     } finally {
       if (bitmap && bitmap.close) bitmap.close();
-      self.postMessage({ type: "tick", t_ms: tMs });
+      self.postMessage({ type: "tick", t_ms: tMs, level: visionScheduler ? visionScheduler.level : 0 });
     }
   }
 };

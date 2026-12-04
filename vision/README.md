@@ -77,6 +77,9 @@ usable = (frame["quality"] == "good" and frame["confidence"] >= 0.5
 {"t_ms": 850, "event": "mouth_motion", "quality": "good", "confidence": 0.82}
 ```
 
+> **接口文档（双向接入）**：`vision/docs/integration.md`
+> —— 别人怎么接本系统、本系统怎么接别人的模型/契约/手势分析，以及"对方完成后改哪一行"。
+
 ## 30 秒跑起来
 
 ```powershell
@@ -86,6 +89,10 @@ usable = (frame["quality"] == "good" and frame["confidence"] >= 0.5
 ```
 
 不接摄像头时，点「送一条有效/低质/不可用样例」也能验页面接线——这就是周六要交的“两类样例”。
+
+页面是两栏：左边画面与操作，**右边是实时数据**（浏览器/设备、帧率、加载期校准结论、每帧判据含 `reasons`、
+加载阶段耗时、事件表）。右上角「清空数据」可把本次会话产生的记录清掉重来；摄像头仍在运行时只清显示、
+**保留 `seq`**（序号回退会被服务端当重复丢掉）。
 
 ### 队友 clone 之后怎么开（别双击 HTML）
 
@@ -190,6 +197,10 @@ cd ..
   `initialGaze`、`engageFromFirstTurn`），对应基线 §2。
 - **回视代理**（M3）：`eyeGaze()` 用虹膜相对眼框中心的偏移给出 -1..1 的方向代理（不是真实视点），
   `lookingAtCamera` 可作“看回镜头”的补充证据；不新增事件类型，只进调试快照。
+- **自适应静息基线**：不同人静息的 blendshape 差异很大（实测可达 0.1–0.2），所以起判点按最近 600 ms 的
+  25% 分位动态抬高（mouthRise 0.07，上限 mouthFloorMax 0.25）；不动时不再报 mouth_motion。
+- **unavailable 防抖**：人脸偶尔丢一两帧很常见，只有人脸稳定 ≥ aceStableMs(600ms) 才重新武装，
+  且两次上报至少间隔 unavailableCooldownMs(1500ms)。
 - **滑动窗口**（M5）：`windowMs` 默认 600 ms（落在基线 0.5–1 s 内），调试快照给 `window.mean` 与
   `window.activeRatio`，让“仍在续说”可解释；判定仍用 EMA + 连续帧消抖。
 - 与契约的自动校验链（Node 产帧 → Python 校验器）。
@@ -200,6 +211,146 @@ cd ..
 - 真实摄像头下的帧率/光照实测（需要展示机和 Chrome 158）。
 - 接郭子毅的 `vision/training/predict.py`：契约已定，等权重与标签表。
 - 24 段标注片段本身：属于实验素材，不在代码里。
+
+
+
+## 过程量字段（FR1 / FR2）
+
+emotion.js 已拆成三个纯逻辑模块（emotion/features.js、ffect.js、events.js），
+薄壳保持不变，createEmotionTracker 的返回值多了这些字段：
+
+| 字段 | 含义 | 来源 |
+| --- | --- | --- |
+| 
+egions | 眉 / 眼 / 口鼻 / 下颌的均值与峰值 | 52 维 blendshape 聚合 |
+| sym | 眉 / 嘴 / 脸颊的左右差 |L−R| | 成对动作单元 |
+| intensity | 相对个人基线的 0–1 强度（用区域峰值，避免被 5 个点稀释） | features.js |
+| ffect | alence(-1..1) / arousal(0..1) / confidence / source / evidence / consistency | **动作直算**，不从标签反推 |
+| events | row_flash / smile_onset / lip_press / gaze_aversion / nod / head_turn / blink，各带 start_ms / peak_ms / end_ms / duration_ms | events.js |
+| link | 左右眨眼水平与是否单眼 | features.js |
+| emission_status | ok / unknown；**unknown 表示没看清，此时 labels 为空、调用方不发 model_result** | tracker |
+
+三条约定：
+
+1. **事件在持续满 minMs 后才对外宣布 start**（80–200 ms，仍在 300 ms 预算内），
+   单帧噪声不会产生有头无尾的事件；
+2. **ffect 与标签只做一致性检查**（ffect.consistency 报告 agree/conflict），不互相修正——
+   文档明确说由标签反推效价是循环论证；
+3. **v1 帧不带这些字段**：`toVisionFrame` 默认按 `contractVersion=1` 裁剪，
+   只发契约声明的 `seq/t_ms/event/confidence/quality + labels/model_version/classification_status`；
+   过程量与生命周期字段只在 `contractVersion>=2` 时写入（有测试断言 v1 帧的 key 集合与契约完全一致）。
+4. **契约尚未升版**：这些字段随 model_result 一起发出，但 pp/transport.py 目前只取
+   event/quality/at 与 labels[:8]，会忽略这些**字段**。注意：`affect_state` 是**新事件名**，v1 枚举不接受，升版前客户端不发（见 `docs/contract-v2-proposal.md` 第 7 节）；
+   emit.js 已放宽校验（extended fields），	ools/replay_contract.py 仍只按 v1 校验。
+
+
+### 个人基线与条件漂移（第 2 步）
+
+- calibrate.js 在 1.5 s 窗口内对**好帧**的 52 维逐维取中位数，聚合成四区域后产出 aseline
+  （{frames, values, regions}），**只留内存、不落库**（文档 §0.4 隐私硬约束）；
+- emotion.setBaseline(baseline) 把它接到强度计算：同一帧在“静息就高”的人身上强度更低；
+- isDrifted(sample, calibration) 监测三类变化：光照（|Δ亮度|>35）、姿态（|Δyaw|>0.3）、
+  取景（脸占比掉一半）；
+- pipeline 在漂移连续 5 帧后**自动重采**：先保留旧基线，新基线到位再替换，
+  并通过 onCalibrationStale(reasons) 通知页面；
+- 手工重采：pipeline.finishCalibration() 可在摄像头关闭时提前结项。
+
+
+### 输出速率与分时调度（第 3 步）
+
+- **双速率**：过程量（regions/asym/intensity/affect/events/blink）按 emotionStateIntervalMs
+  （默认 83 ms ≈ 12 Hz）输出；标签（model_result）按 emotionIntervalMs（默认 250 ms = 4 Hz），
+  且默认 onlyOnChange，稳定时不重复发。
+- **分时调度已接入帧循环**（主线程与 Worker 两条路径）：
+  · 正常情况下**每帧全跑**（脸/姿态/手势），这是为了守住事件延迟 ≤300 ms；
+  · 单帧推理耗时连续超预算（默认约 1.3× 帧预算、连续 6 帧）才降级：
+    先按每 3 帧抽姿态，再把手势一起丢掉，**脸永远不丢**；
+  · 连续富余（30 帧低于 60% 预算）逐级恢复；
+  · onStats 带 level（0/1/2），页面可直接看到当前是否降级。
+- 说明：文档同时要求「姿态每 3–5 帧」和「事件 P95 ≤300 ms」。按 3 帧节奏，转头要连续两帧
+  才触发，延迟会超过 300 ms，所以把「抽帧」实现为**降级手段**而不是常态。
+
+## 性能基线回放台（第 5 步）
+
+`vision/tools/replay_metrics.mjs` 把一份帧序列跑完整流水线，直接给出文档 §3.5 的四个判定：
+
+| 指标 | 目标 | 现状（replay-demo 合成样例） |
+| --- | --- | --- |
+| 事件起止延迟 P95 | ≤300 ms | **249 ms**（P50 166 ms） |
+| 标签翻转率 | ≤1 次 / 2 s | **0.25** |
+| 静息后强度归零 | ≤1500 ms | **83 ms** |
+| stop 之后的输出 | 0 条 | **0** |
+
+用法：
+
+```powershell
+node vision/tools/make_demo_recording.mjs          # 生成合成样例（可选）
+node vision/tools/replay_metrics.mjs --input vision/tests/fixtures/replay-demo.jsonl
+```
+
+真实录像：用 `demo.html` 打开摄像头录制 → 关闭后点「**导出录像 JSONL**」（只含动作值，无画面），放进
+`vision/recordings/`（已 gitignore）即可复算，格式见 `vision/docs/recordings-format.md`。
+回放台同时支持 MediaPipe 原生的 `blendshapes` 形态，不需要改代码。
+
+
+### 页面内直接出基线报告（第 6 步）
+
+`demo.html` 把回放台搬进了页面，不需要命令行：
+
+1. 点「打开摄像头」——页面**自动开始记录**（12 Hz 过程量，含 52 维原值）；
+2. 点「关闭摄像头」——记录冻结，「生成基线报告」按钮亮起；
+3. 点「生成基线报告」——右侧「基线报告（本次会话）」出现四行判定表；
+4. 点「下载 .md」——得到可直接贴进文档/答辩的 Markdown。
+
+报告口径与命令行完全一致（共用 `vision/runtime/metrics.js`），四项分别是：
+事件起止延迟 P95、标签翻转率、静息归零、stop 之后的输出。
+
+### 唯一对外接口（给别人的模块）
+
+页面只留了一个入口，其他模块（手势、姿态、新模型）都从这里接，不再新增挂点：
+
+```js
+window.visionDemo = {
+  states,                    // 最近一次会话的过程量（已结束后是冻结的）
+  recording,                 // 当前正在记录的数组（摄像头开着时）
+  report(),                  // 直接拿指标对象（未结束时返回 null）
+  subscribe(handler),        // 订阅 12 Hz 过程量，返回取消函数
+};
+```
+
+示例：接一个手势模块时，在 `subscribe` 里读 `state.regions` / `state.values`，
+把新手势作为 `events` 追加即可，不需要改 `emotion.js`。
+
+## 表情分类器（可注入）
+
+现在默认是**规则版**：MediaPipe 的 52 个 blendshape → FER+ 八类，model_version=blendshape-au-v1。
+它只是把 model_result 链路跑通的占位实现，从不冒称训练模型。
+
+换成真实模型（郭子毅交付权重后）：
+
+`js
+// 1) 校验权重包（与 python 的 check-manifest 同规则）
+const report = validateBundle({ manifest, labels });   // emotion-model.js
+if (!report.ok) throw new Error(report.problems.join(；));
+
+// 2) 用调用方注入的 ort / session 造分类器
+const classifier = createOnnxClassifier({ manifest, labels, ort, session });
+
+// 3) 注入。注意真实模型依赖 ESM 运行时，只能跑主线程
+await startVision(video, onObservation, { useWorker: false, emotionClassifier: classifier });
+`
+
+三条硬约束：
+
+| 约束 | 原因 |
+| --- | --- |
+| 真实模型只能 useWorker: false | worker 是 classic 脚本（MediaPipe 需要 importScripts），不能动态 import ONNX 运行时 |
+| 预处理必须与 ision/training/common.py 一致 | 224×224 / bilinear / RGB / ÷255 / ImageNet mean-std；ision/tests/test_preprocess_parity.py 会跨语言比对，任一边改了都会 fail |
+| label_version 不进事件 | 契约的 model_result 只有 model_version 与 labels；label_version 只用于本地校验与调试展示。要写进事件必须先改 contracts（找陈尧武） |
+
+preprocess.js 提供 cropFaceTo224()（按脸框扩成正方形再缩放）与 	oNCHWTensor()（NCHW + 归一化），
+两者都是纯函数，可单独测试；没有 canvas 的环境会返回 
+ull 而不是抛错。
 
 ## 已知取舍
 

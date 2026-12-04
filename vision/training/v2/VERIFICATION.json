@@ -1,0 +1,68 @@
+{
+  "date": "2026-12-03",
+  "base_commit": "a4203240c03c5646b2aea86b6c3fd395dd73e1fb",
+  "real_clips": 0,
+  "real_expression_training": false,
+  "physical_camera_used": false,
+  "unit_tests": {
+    "new_python": 11,
+    "legacy_python": 16,
+    "new_javascript": 5,
+    "legacy_vision_javascript": 49,
+    "total": 81
+  },
+  "contract_replay_scenarios": 5,
+  "synthetic_pipeline": {
+    "passed": true,
+    "purpose": "synthetic_pipeline_only",
+    "real_expression_training": false,
+    "real_clips": 0,
+    "synthetic_clips": 60,
+    "subjects": 5,
+    "stages": [
+      "browser-export-format",
+      "npz-import",
+      "adjudication-join",
+      "subject-split",
+      "masked-multitask-train",
+      "save-load",
+      "held-out-evaluate",
+      "existing-rule-comparison"
+    ],
+    "onnx_verified": true,
+    "onnx_max_absolute_error": 5.960464477539063e-08
+  },
+  "browser": {
+    "checks": [
+      "12 labels load",
+      "consent gate",
+      "feature import marked synthetic",
+      "uncertain independent annotation",
+      "empty labeled rejected",
+      "neutral conflict rejected",
+      "blind handoff clears previous labels",
+      "annotation resume and adjudication evidence",
+      "feature export preserves synthetic provenance",
+      "annotation export",
+      "mobile no horizontal overflow",
+      "MediaPipe loads, synthetic camera capture, stop, release"
+    ],
+    "page_errors": [],
+    "camera_pipeline_verified": true,
+    "physical_camera_used": false
+  },
+  "tested_environment": {
+    "python": "3.12.10",
+    "torch": "2.14.1+cpu",
+    "numpy": "2.5.5",
+    "onnx": "1.23.2",
+    "onnxruntime": "1.32.0",
+    "node": "24.22.3"
+  },
+  "limitations": [
+    "Real human collection and independent annotation remain to be performed",
+    "No accuracy claim from synthetic pipeline tests",
+    "Experimental models not integrated into live dialogue",
+    "MediaPipe assets load from pinned public URLs on first use"
+  ]
+}

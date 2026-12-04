@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>郭子毅 · 表情片段采集台</title><link rel="stylesheet" href="style.css"></head>
+<body><main>
+<header><span class="eyebrow">CV PROJECT / RESEARCH COLLECTION</span><h1>表情片段采集台</h1><p>采集动作特征，记录独立观察。新增四类仅供研究，不代表已能识别心理状态。</p></header>
+<div class="notice">画面只在浏览器处理，不录音、不保存原始视频。首次开启会联网下载 MediaPipe 模型；特征与标注只在点击导出时下载到本机。刷新会丢失尚未导出的内容。</div>
+<section class="setup"><label>匿名人物编号<input id="subject" value="P01" maxlength="64"></label><label>采集会话编号<input id="session" maxlength="64"></label><label>引导任务 / 上下文<input id="context" placeholder="如：自然说话；此字段不是标签真值" maxlength="240"></label></section>
+<label class="consent"><input type="checkbox" id="consent">参与者已同意本次特征采集与标注，使用匿名编号。</label>
+<div class="columns"><section class="card">
+<h2>1 / 采集片段</h2><video id="video" autoplay muted playsinline></video>
+<div id="cameraStatus" class="status" role="status">摄像头未开启</div>
+<div class="buttons"><button id="camera">开启摄像头</button><button id="close" class="secondary" disabled>关闭摄像头</button></div>
+<div class="buttons"><button id="record" disabled>开始片段</button><button id="stop" class="secondary" disabled>结束片段</button></div>
+<p class="hint">建议每段 3–8 秒，最长 30 秒。先放松，再做动作，最后回到静息。保持头部正面、光照均匀。张嘴说话也应采集为易混淆对照。</p>
+<div id="captureStats" class="stats">已采集 0 段</div>
+<label>选择已采集片段<select id="clips"><option value="">尚无片段</option></select></label>
+<canvas id="plot" width="640" height="130" aria-label="有效帧嘴角与张口特征轨迹"></canvas>
+<p class="hint">轨迹：绿色为嘴角上扬均值，橙色为张口；红条为无效帧。仅用于检查特征，不能代替原画面进行表情复核。</p>
+<div class="buttons"><button id="exportFeatures" class="secondary" disabled>导出特征包</button><label class="file">导入特征包<input id="importFeatures" type="file" accept=".json"></label></div>
+</section><section class="card">
+<h2>2 / 独立标注</h2><p class="hint">标注者应现场独立观察同一片段。导入特征只能查看轨迹；未观察原场景时请选择“不确定”。另一位标注者请先隐藏前一人的选择。</p>
+<div class="row"><label>标注者编号<input id="annotator" placeholder="A01" maxlength="64"></label><label>记录类型<select id="role"><option value="independent">独立标注</option><option value="adjudicated">讨论后的裁定</option></select></label></div>
+<div class="row"><label>判断状态<select id="labelState"><option value="uncertain">不确定</option><option value="labeled">已标注</option><option value="unavailable">不可用</option></select></label><label>片段画质<select id="quality"><option value="good">良好</option><option value="low">较差</option><option value="unavailable">不可用</option></select></label></div>
+<fieldset><legend>观察到的标签（可多选）</legend><div id="labels" class="labels"></div></fieldset>
+<label class="consent"><input id="speaking" type="checkbox">片段内正在说话</label>
+<label>动作峰值（距片段开始，毫秒；不确定留空）<input id="apex" type="number" min="0" placeholder="可留空"></label>
+<details><summary>可选：效价与唤醒度</summary><p class="hint">不要由表情类别推算。效价 -1 负向 / +1 正向；唤醒 -1 平静 / +1 激动。无真实评分请留空。</p><div class="row"><label>效价<input id="valence" type="number" min="-1" max="1" step="0.1"></label><label>唤醒<input id="arousal" type="number" min="-1" max="1" step="0.1"></label></div><label>评分来源<select id="vaSource"><option value="observer">观察者评分</option><option value="self_report">参与者自报</option></select></label></details>
+<label>依据 / 分歧备注<textarea id="notes" rows="2" maxlength="1000" placeholder="写看到的动作，不推断心理原因"></textarea></label>
+<div class="buttons"><button id="saveAnnotation" disabled>保存本次标注</button><button id="nextAnnotator" class="secondary">隐藏选择 / 下一位</button></div>
+<div class="buttons"><button id="exportAnnotations" class="secondary" disabled>导出标注 JSONL</button><button id="deleteAnnotation" class="secondary" disabled>删除当前人的此段标注</button></div>
+<div class="buttons"><label class="file">导入标注 JSONL<input id="importAnnotations" type="file" accept=".jsonl,.ndjson" multiple></label></div>
+<details id="judgments" hidden><summary>裁定参考：已导入的独立记录</summary><pre id="judgmentText"></pre></details>
+<p id="annotationStats" class="hint">尚无标注。独立标注与裁定记录分开保存，训练只读裁定记录。</p>
+</section></div><p id="message" role="status" aria-live="polite"></p>
+<footer>郭子毅 · 分类体系与训练 v2 · 标签、四家族及四输出状态为待团队确认的研究规范。</footer>
+</main><script type="module" src="app.mjs"></script></body></html>

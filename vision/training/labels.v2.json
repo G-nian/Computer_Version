@@ -1,0 +1,341 @@
+{
+  "schema_version": 2,
+  "label_version": "cv-clip-v2-proposed-20261202",
+  "task": "multilabel_clip_features",
+  "status": "proposed_for_team_review",
+  "interpretation": "可见表情/行为线索，不是心理状态诊断。新增类默认不得在线输出。",
+  "families": [
+    {
+      "id": "resting",
+      "name_zh": "静息"
+    },
+    {
+      "id": "positive",
+      "name_zh": "正向外显"
+    },
+    {
+      "id": "tension",
+      "name_zh": "紧张/负向外显"
+    },
+    {
+      "id": "orienting",
+      "name_zh": "定向/信息处理线索"
+    }
+  ],
+  "family_policy": "临时工程分组，非已验证情绪理论；标签可跨家族共存，因此派生多标签家族，辅助头用 BCE。",
+  "output_states": [
+    {
+      "id": "ok",
+      "definition": "模型已准入且有效输入有达到阈值的标签"
+    },
+    {
+      "id": "uncertain",
+      "definition": "有效输入但没有可输出的可靠标签"
+    },
+    {
+      "id": "unavailable",
+      "definition": "无脸或有效特征不足"
+    },
+    {
+      "id": "stale",
+      "definition": "输入距当前时间超过 1500 ms"
+    }
+  ],
+  "output_state_policy": "四状态是本次建议的协议，不是 PDF 已定义的类别。状态不作为情绪标签训练。",
+  "labels": [
+    {
+      "label_id": "neutral",
+      "name_zh": "中性/静息",
+      "family": "resting",
+      "definition": "有效画面内没有明确目标表情动作；不是未知或没看清。",
+      "positive_example": "自然放松，面部动作幅度低。",
+      "negative_example": "摄像头遮挡、低光或跟踪丢失。",
+      "confusable_with": [
+        "engagement"
+      ],
+      "au_evidence": [
+        "全脸动作低且画质有效"
+      ],
+      "evidence_note": "MediaPipe blendshape/几何代理量，不是经人工编码的 FACS AU 真值。",
+      "emission_status": "legacy_rule_only",
+      "min_support": {
+        "positive_clips": 30,
+        "subjects": 5,
+        "policy": "规划门槛，非统计保证；还需独立评估与人工决定是否发布"
+      },
+      "context_required": false
+    },
+    {
+      "label_id": "happiness",
+      "name_zh": "高兴表情",
+      "family": "positive",
+      "definition": "以可见嘴角上扬等为依据的正向表情标注，不推断真实心境。",
+      "positive_example": "两侧嘴角上扬，可伴眼周收缩。",
+      "negative_example": "说话牵动嘴角、单侧歪嘴。",
+      "confusable_with": [
+        "amusement",
+        "contempt"
+      ],
+      "au_evidence": [
+        "mouthSmileLeft/Right",
+        "cheekSquintLeft/Right"
+      ],
+      "evidence_note": "MediaPipe blendshape/几何代理量，不是经人工编码的 FACS AU 真值。",
+      "emission_status": "legacy_rule_only",
+      "min_support": {
+        "positive_clips": 30,
+        "subjects": 5,
+        "policy": "规划门槛，非统计保证；还需独立评估与人工决定是否发布"
+      },
+      "context_required": false
+    },
+    {
+      "label_id": "surprise",
+      "name_zh": "惊讶表情",
+      "family": "orienting",
+      "definition": "眉眼张开及张口等突然变化组成的外显表情。",
+      "positive_example": "眉抬起、眼睁大，可能短暂张口。",
+      "negative_example": "说话、打哈欠导致的张嘴。",
+      "confusable_with": [
+        "fear",
+        "confusion"
+      ],
+      "au_evidence": [
+        "browOuterUpLeft/Right",
+        "eyeWideLeft/Right",
+        "jawOpen"
+      ],
+      "evidence_note": "MediaPipe blendshape/几何代理量，不是经人工编码的 FACS AU 真值。",
+      "emission_status": "legacy_rule_only",
+      "min_support": {
+        "positive_clips": 30,
+        "subjects": 5,
+        "policy": "规划门槛，非统计保证；还需独立评估与人工决定是否发布"
+      },
+      "context_required": false
+    },
+    {
+      "label_id": "sadness",
+      "name_zh": "悲伤表情",
+      "family": "tension",
+      "definition": "内眉上提、嘴角下拉等组合；只标外观。",
+      "positive_example": "内眉上提与嘴角下拉共同出现。",
+      "negative_example": "静息嘴角自然下垂。",
+      "confusable_with": [
+        "frustration",
+        "neutral"
+      ],
+      "au_evidence": [
+        "browInnerUp",
+        "mouthFrownLeft/Right"
+      ],
+      "evidence_note": "MediaPipe blendshape/几何代理量，不是经人工编码的 FACS AU 真值。",
+      "emission_status": "legacy_rule_only",
+      "min_support": {
+        "positive_clips": 30,
+        "subjects": 5,
+        "policy": "规划门槛，非统计保证；还需独立评估与人工决定是否发布"
+      },
+      "context_required": false
+    },
+    {
+      "label_id": "anger",
+      "name_zh": "愤怒表情",
+      "family": "tension",
+      "definition": "眉部压低及唇部紧张等组合的外显表情。",
+      "positive_example": "持续压眉并伴压唇。",
+      "negative_example": "专注阅读时皱眉。",
+      "confusable_with": [
+        "frustration",
+        "confusion",
+        "disgust"
+      ],
+      "au_evidence": [
+        "browDownLeft/Right",
+        "mouthPressLeft/Right"
+      ],
+      "evidence_note": "MediaPipe blendshape/几何代理量，不是经人工编码的 FACS AU 真值。",
+      "emission_status": "legacy_rule_only",
+      "min_support": {
+        "positive_clips": 30,
+        "subjects": 5,
+        "policy": "规划门槛，非统计保证；还需独立评估与人工决定是否发布"
+      },
+      "context_required": false
+    },
+    {
+      "label_id": "disgust",
+      "name_zh": "厌恶表情",
+      "family": "tension",
+      "definition": "皱鼻与上唇提升等组合的外显表情。",
+      "positive_example": "鼻部收缩并伴上唇抬起。",
+      "negative_example": "说话或单次鼻部小动作。",
+      "confusable_with": [
+        "anger",
+        "contempt"
+      ],
+      "au_evidence": [
+        "noseSneerLeft/Right",
+        "mouthUpperUpLeft/Right"
+      ],
+      "evidence_note": "MediaPipe blendshape/几何代理量，不是经人工编码的 FACS AU 真值。",
+      "emission_status": "legacy_rule_only",
+      "min_support": {
+        "positive_clips": 30,
+        "subjects": 5,
+        "policy": "规划门槛，非统计保证；还需独立评估与人工决定是否发布"
+      },
+      "context_required": false
+    },
+    {
+      "label_id": "fear",
+      "name_zh": "恐惧表情",
+      "family": "tension",
+      "definition": "眼睁大、内眉提起及嘴部拉伸等组合的外显表情。",
+      "positive_example": "眼部扩张并有唇部横向紧张。",
+      "negative_example": "单独睁大眼睛或惊讶张嘴。",
+      "confusable_with": [
+        "surprise",
+        "confusion"
+      ],
+      "au_evidence": [
+        "eyeWideLeft/Right",
+        "browInnerUp",
+        "mouthStretchLeft/Right"
+      ],
+      "evidence_note": "MediaPipe blendshape/几何代理量，不是经人工编码的 FACS AU 真值。",
+      "emission_status": "legacy_rule_only",
+      "min_support": {
+        "positive_clips": 30,
+        "subjects": 5,
+        "policy": "规划门槛，非统计保证；还需独立评估与人工决定是否发布"
+      },
+      "context_required": false
+    },
+    {
+      "label_id": "contempt",
+      "name_zh": "轻蔑样表情",
+      "family": "tension",
+      "definition": "明显单侧嘴角提起的候选表情外观，不能据此认定态度。",
+      "positive_example": "持续的单侧嘴角提升。",
+      "negative_example": "头偏转、天生不对称或说话造成左右差。",
+      "confusable_with": [
+        "happiness",
+        "disgust"
+      ],
+      "au_evidence": [
+        "mouthSmileLeft/Right 的差值",
+        "mouthDimpleLeft/Right"
+      ],
+      "evidence_note": "MediaPipe blendshape/几何代理量，不是经人工编码的 FACS AU 真值。",
+      "emission_status": "legacy_rule_only",
+      "min_support": {
+        "positive_clips": 30,
+        "subjects": 5,
+        "policy": "规划门槛，非统计保证；还需独立评估与人工决定是否发布"
+      },
+      "context_required": false
+    },
+    {
+      "label_id": "amusement",
+      "name_zh": "逗乐表情",
+      "family": "positive",
+      "definition": "相较普通微笑，出现可见笑容增强及眼周变化的候选片段；可与 happiness 共现。",
+      "positive_example": "听到有趣内容后笑容增强并持续。",
+      "negative_example": "社交性微笑、单独张口。",
+      "confusable_with": [
+        "happiness",
+        "surprise"
+      ],
+      "au_evidence": [
+        "mouthSmileLeft/Right 的时序变化",
+        "cheekSquintLeft/Right"
+      ],
+      "evidence_note": "MediaPipe blendshape/几何代理量，不是经人工编码的 FACS AU 真值。",
+      "emission_status": "research_only",
+      "min_support": {
+        "positive_clips": 30,
+        "subjects": 5,
+        "policy": "规划门槛，非统计保证；还需独立评估与人工决定是否发布"
+      },
+      "context_required": false
+    },
+    {
+      "label_id": "confusion",
+      "name_zh": "困惑样表情",
+      "family": "orienting",
+      "definition": "眉部变化配合短暂停顿/头部变化的候选外观，须独立评估易混性。",
+      "positive_example": "接收不清楚的信息后出现眉部紧张与头部倾斜。",
+      "negative_example": "仅皱眉、阅读或光照刺眼。",
+      "confusable_with": [
+        "anger",
+        "engagement",
+        "surprise"
+      ],
+      "au_evidence": [
+        "browDownLeft/Right",
+        "browInnerUp",
+        "头姿变化仅为辅助"
+      ],
+      "evidence_note": "MediaPipe blendshape/几何代理量，不是经人工编码的 FACS AU 真值。",
+      "emission_status": "research_only",
+      "min_support": {
+        "positive_clips": 30,
+        "subjects": 5,
+        "policy": "规划门槛，非统计保证；还需独立评估与人工决定是否发布"
+      },
+      "context_required": false
+    },
+    {
+      "label_id": "engagement",
+      "name_zh": "投入线索",
+      "family": "orienting",
+      "definition": "交流片段中的持续朝向、回应动作等候选状态；单纯面部不足以判定心理投入。",
+      "positive_example": "在交流语境中持续朝向并有回应动作。",
+      "negative_example": "看屏幕但走神、礼貌注视。",
+      "confusable_with": [
+        "neutral",
+        "confusion"
+      ],
+      "au_evidence": [
+        "gaze 代理量",
+        "头姿变化",
+        "无唯一面部动作组合"
+      ],
+      "evidence_note": "MediaPipe blendshape/几何代理量，不是经人工编码的 FACS AU 真值。",
+      "emission_status": "research_only",
+      "min_support": {
+        "positive_clips": 30,
+        "subjects": 5,
+        "policy": "规划门槛，非统计保证；还需独立评估与人工决定是否发布"
+      },
+      "context_required": true
+    },
+    {
+      "label_id": "frustration",
+      "name_zh": "受挫线索",
+      "family": "tension",
+      "definition": "受阻语境下压眉/压唇等候选状态，不能仅凭面部确定原因。",
+      "positive_example": "受阻任务中出现持续压眉与压唇。",
+      "negative_example": "普通愤怒表情或努力思考。",
+      "confusable_with": [
+        "anger",
+        "sadness",
+        "confusion"
+      ],
+      "au_evidence": [
+        "browDownLeft/Right",
+        "mouthPressLeft/Right",
+        "须标注 context_event"
+      ],
+      "evidence_note": "MediaPipe blendshape/几何代理量，不是经人工编码的 FACS AU 真值。",
+      "emission_status": "research_only",
+      "min_support": {
+        "positive_clips": 30,
+        "subjects": 5,
+        "policy": "规划门槛，非统计保证；还需独立评估与人工决定是否发布"
+      },
+      "context_required": true
+    }
+  ]
+}

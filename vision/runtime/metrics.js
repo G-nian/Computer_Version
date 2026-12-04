@@ -109,6 +109,7 @@ export function computeMetrics(frames, options = {}) {
       blendshapes,
       brightness: frame.brightness ?? 130,
     });
+    if (signalObservation && stoppedAt !== null) afterStop += 1;
     if (signalObservation) {
       signalEvents.push({
         kind: signalObservation.event,
@@ -151,19 +152,56 @@ export function computeMetrics(frames, options = {}) {
   // 把行为事件并入统计（summarizeStates 只统计 emotion tracker 的事件）。
   // 延迟只统计"每次动作的第一条"：持续说话会按冷却刷新 start，
   // 把刷新也计入的话 P95 会被拖到秒级（实测 4648 ms），失去意义。
-  const episodes = new Set();
+  const latencySeen = new Set();
   for (const event of signalEvents) {
     const key = `${event.kind}:${event.state}`;
     result.events.byKind[key] = (result.events.byKind[key] ?? 0) + 1;
     result.events.total += 1;
+    result.eventList.push({ kind: event.kind, state: event.state, start_ms: event.start_ms, announce_ms: event.announce_ms });
     if (event.state === "start") {
       const episodeKey = `${event.kind}:${event.start_ms}`;
-      if (!episodes.has(episodeKey)) {
-        episodes.add(episodeKey);
+      if (!latencySeen.has(episodeKey)) {
+        latencySeen.add(episodeKey);
         result.events.latencySamples.push(event.latency_ms);
       }
     }
   }
+
+  // 静息后"状态复位"（口径 B）：不再用"强度归零"，而是检查事件状态机是否卡住——
+  //   dangling：有 start 却没有对应 end 的 episode（录制结尾仍在进行的不算）；
+  //   stale：episode 已经 end 之后，又出现同一 start_ms 的 start（状态泄漏 / 未复位）。
+  const episodes = new Map();
+  let lastAnnounce = -Infinity;
+  for (const event of result.eventList) {
+    lastAnnounce = Math.max(lastAnnounce, event.announce_ms ?? 0);
+    const key = `${event.kind}:${event.start_ms}`;
+    const record = episodes.get(key) ?? { kind: event.kind, start_ms: event.start_ms, end_ms: null };
+    if (event.state === "end") record.end_ms = event.announce_ms;
+    episodes.set(key, record);
+  }
+  let dangling = 0;
+  let stale = 0;
+  for (const record of episodes.values()) {
+    if (record.end_ms === null) {
+      // 录制结尾 8 s 内才开始的事件（与 MAX_ACTIVE_MS 对齐），可能只是关摄像头时动作还没做完，不算悬空
+      if (record.start_ms < lastT - 8000) dangling += 1;
+    }
+  }
+  for (const event of result.eventList) {
+    if (event.state !== "start") continue;
+    const record = episodes.get(`${event.kind}:${event.start_ms}`);
+    if (record?.end_ms !== null && record?.end_ms !== undefined && event.announce_ms > record.end_ms) {
+      stale += 1;
+    }
+  }
+  const danglingList = Array.from(episodes.values())
+    .filter((record) => record.end_ms === null && record.start_ms < lastT - 8000)
+    .map((record) => ({ kind: record.kind, start_ms: record.start_ms }));
+  // 复位检查保留为**参考信息**（能发现状态机卡住），但不再作为归零判定。
+  // 判定回到口径 A：强度回落到静息地板（≤1500 ms），见 docs/open-issues/baseline-drift.md。
+  result.reset = { dangling, stale, episodes: episodes.size, danglingList };
+  result.pass.zero = result.intensity.zeroAfterRestMs !== null && result.intensity.zeroAfterRestMs <= 1500;
+  result.pass.zeroBasis = "intensity-to-rest-floor";
   result.events.latencyP50Ms = percentile(result.events.latencySamples, 0.5);
   result.events.latencyP95Ms = percentile(result.events.latencySamples, 0.95);
   result.pass.latency = result.events.latencySamples.length === 0
@@ -187,9 +225,16 @@ export function summarizeStates(states, options = {}) {
   const events = [];
   const labelsSeen = [];
   const intensities = [];
+  const eventList = [];
   for (const state of states) {
     for (const event of state.events ?? []) {
       events.push({ ...event, announce_ms: state.t_ms, latency_ms: state.t_ms - event.start_ms });
+      eventList.push({
+        kind: event.kind,
+        state: event.state,
+        start_ms: event.start_ms,
+        announce_ms: state.t_ms,
+      });
     }
     if (state.labels?.length) labelsSeen.push({ t_ms: state.t_ms, label: state.labels[0].label_id });
     if (state.intensity) intensities.push({ t_ms: state.t_ms, overall: state.intensity.overall });
@@ -205,19 +250,39 @@ export function summarizeStates(states, options = {}) {
     if (labelsSeen[i].label !== labelsSeen[i - 1].label) flips += 1;
   }
 
-  const restThreshold = options.restThreshold ?? 0.05;
-  let zeroAfterMs = null;
-  for (let i = intensities.length - 1; i >= 0; i -= 1) {
-    if (intensities[i].overall > restThreshold) {
-      const next = intensities.slice(i + 1).find((item) => item.overall <= 0.01);
-      zeroAfterMs = next ? next.t_ms - intensities[i].t_ms : null;
-      break;
-    }
+  // 静息归零：真实数据里"强度"是相对基线的量，静息时不会到 0（实测中位数约 0.09、
+  // p10 约 0.03），所以不能用绝对值判定。这里改用"回到你自己的静息地板"：
+  //   地板 floor = 强度序列的 p10；
+  //   活动片段 = 连续 > floor + 0.06；
+  //   归零耗时 = 片段结束后，强度首次 <= floor + 0.02 的时间差。
+  // 取这些耗时的 P95 作为 zeroAfterRestMs（单次抖动不会主导）。
+  const sortedIntensity = [...intensities].map((item) => item.overall).sort((a, b) => a - b);
+  const floor = sortedIntensity.length
+    ? sortedIntensity[Math.floor((sortedIntensity.length - 1) * 0.1)]
+    : 0;
+  const activeLevel = floor + 0.06;
+  const restLevel = floor + 0.02;
+  const zeroDurations = [];
+  let zeroUnclosed = 0;
+  for (let i = 0; i < intensities.length; i += 1) {
+    if (intensities[i].overall <= activeLevel) continue;
+    let end = i;
+    while (end + 1 < intensities.length && intensities[end + 1].overall > activeLevel) end += 1;
+    let next = end + 1;
+    while (next < intensities.length && intensities[next].overall > restLevel) next += 1;
+    if (next < intensities.length) zeroDurations.push(intensities[next].t_ms - intensities[end].t_ms);
+    else zeroUnclosed += 1;
+    i = end;
   }
+  zeroDurations.sort((a, b) => a - b);
+  const zeroAfterMs = zeroDurations.length
+    ? zeroDurations[Math.min(zeroDurations.length - 1, Math.round((zeroDurations.length - 1) * 0.95))]
+    : null;
 
   return {
     durationMs,
     outputStates: states.length,
+    eventList,
     events: {
       total: events.length,
       byKind: events.reduce((acc, item) => {
@@ -238,6 +303,9 @@ export function summarizeStates(states, options = {}) {
     },
     intensity: {
       zeroAfterRestMs: zeroAfterMs,
+      zeroSamples: zeroDurations.length,
+      zeroUnclosed,
+      restFloor: round2(floor),
       peak: intensities.reduce((max, item) => Math.max(max, item.overall), 0),
     },
     pass: {
@@ -254,7 +322,9 @@ export function metricsToMarkdown(metrics, title = "视觉性能基线") {
   const rows = [
     ["事件起止延迟 P95", "≤300 ms", `${metrics.events.latencyP95Ms ?? "—"} ms（P50 ${metrics.events.latencyP50Ms ?? "—"} ms）`, cell(metrics.pass.latency)],
     ["标签翻转率", "≤1 次/2 s", `${metrics.labels.flipsPer2s}`, cell(metrics.pass.flips)],
-    ["静息后强度归零", "≤1500 ms", `${metrics.intensity.zeroAfterRestMs ?? "—"} ms`, cell(metrics.pass.zero)],
+    ["静息后强度归零（口径 A）", "≤1500 ms",
+      `${metrics.intensity.zeroAfterRestMs == null ? "—" : Math.round(metrics.intensity.zeroAfterRestMs)} ms（静息地板 ${metrics.intensity.restFloor ?? "—"}）`,
+      cell(metrics.pass.zero)],
     ["stop 之后的输出", "0 条", `${metrics.afterStopOutputs ?? 0} 条`, cell(metrics.pass.stop)],
   ];
   const lines = [
@@ -266,10 +336,16 @@ export function metricsToMarkdown(metrics, title = "视觉性能基线") {
     "",
     `- 时长：${(metrics.durationMs / 1000).toFixed(1)} s · 过程量 ${metrics.outputStates ?? "—"} 条 · 事件 ${metrics.events.total} 条`,
     `- 事件分布：${Object.entries(metrics.events.byKind).map(([key, count]) => `${key}×${count}`).join("、") || "无"}`,
+    `- 事件截断：${metrics.events.truncated ?? 0} 条（单次活动超过 8 s 上限时自动分段）`,
+    `- 状态复位（参考）：悬空 ${metrics.reset?.dangling ?? "—"} · 泄漏 ${metrics.reset?.stale ?? "—"}`,
+
     `- 标签变化：${metrics.labels.flips} 次（序列 ${metrics.labels.sequence.join(" → ") || "无"}）`,
     "",
     "> 隐私：本报告只含**聚合指标**（延迟/翻转/归零/条数）与标签序列，"
     + "不含 52 维原值、画面、会话 id 或时间戳；数据仅在本机生成与保存。",
   ];
-  return lines.join("\n");
+  const text = lines.join("\n");
+  return metrics.pass.zero === false
+    ? text + "\n\n> ⚠️ 归零未达标属于**已知问题**，已移交（见 docs/open-issues/baseline-drift.md），确认前不计为通过。"
+    : text;
 }

@@ -73,3 +73,15 @@ test("summarizeStates：页面记录的过程量也能直接出报告", () => {
   assert.match(md, /测试报告/);
   assert.match(md, /事件起止延迟 P95/);
 });
+
+test("回放台：stop 之后的行为事件（mouth_motion）也必须计入 afterStopOutputs", () => {
+  const frames = smileRecording().filter((item) => item.type !== "stop");
+  frames.push({ type: "stop" });
+  // stop 之后继续喂"明显张嘴"的帧：signals 流水线会产出 mouth_motion
+  for (let i = 0; i < 6; i += 1) {
+    frames.push(frame(4200 + i * 80, { jawOpen: 0.6, mouthClose: 0.02 }));
+  }
+  const metrics = computeMetrics(frames);
+  assert.ok(metrics.afterStopOutputs > 0, `应计入手势/行为事件，实际 ${metrics.afterStopOutputs}`);
+  assert.equal(metrics.pass.stop, false);
+});

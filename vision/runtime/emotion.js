@@ -15,6 +15,7 @@
 
 import { blendshapeMap, clamp01 } from "./signals.js";
 import { asymmetry, blinkStats, intensity, regionStats } from "./emotion/features.js";
+import { rollingRestReference } from "./emotion/rest.js";
 import { AFFECT_SOURCE, checkConsistency, estimateAffect } from "./emotion/affect.js";
 import { createEventDetector } from "./emotion/events.js";
 import { createGestureDetector } from "./emotion/gestures.js";
@@ -111,6 +112,8 @@ export function createEmotionTracker({
   affect = true,
   events = true,
   consistency = true,
+  /** 静息参考提供者：默认滚动静息（20 s p20）。接手“基线漂移”问题的人可注入自己的实现。 */
+  restReferenceProvider = null,
   /** 只在标签变化/置信度跳变时发 model_result，避免 4 Hz 稳定刷屏 */
   onlyOnChange = true,
 } = {}) {
@@ -133,6 +136,10 @@ export function createEmotionTracker({
   let lastEmission = "unknown";
   // 52 维个人基线（calibrate.js 产出）；没有它时强度用默认静息先验
   let baselineRegions = null;
+  // 滚动静息参考：长会话里一次性基线会漂移（实测 10 分钟后静息强度仍 ~0.09）
+  const restHistory = [];
+  // 事件在"本帧不发状态"时被算出来不能丢：先排队，等下一次输出带上
+  let pendingEvents = [];
 
   /** 校准完成后注入基线；只保留在内存里（文档 §0.4 隐私约束） */
   function setBaseline(baseline) {
@@ -148,6 +155,8 @@ export function createEmotionTracker({
     lastEmission = "unknown";
     detector?.reset();
     gestures?.reset();
+    restHistory.length = 0;
+    pendingEvents = [];
   }
 
   /**
@@ -178,7 +187,11 @@ export function createEmotionTracker({
     const stateDue = t_ms - lastStateEmit >= stateIntervalMs;
     // 标签只在 good 质量下发（低光/偏头时不编情绪）
     const labelDue = quality === "good" && t_ms - lastEmit >= intervalMs;
-    if (!stateDue && !labelDue) return null;
+    if (!stateDue && !labelDue) {
+      // 这一帧不发状态，但已检测到的事件（尤其是 end）必须排队，否则状态机会卡住
+      if (fired.length || gestured.length) pendingEvents.push(...fired, ...gestured);
+      return null;
+    }
 
     let sorted = null;
     let weak = true;
@@ -210,6 +223,13 @@ export function createEmotionTracker({
       }
       lastEmit = t_ms;
     }
+
+    // 维护滚动静息参考（只存区域峰值，20 s 窗口）
+    const regionsNow = regionStats(map);
+    restHistory.push({ t: t_ms, regions: regionsNow });
+    const restReference = restReferenceProvider
+      ? restReferenceProvider({ history: restHistory, regions: regionsNow, now: t_ms })
+      : rollingRestReference(restHistory, { windowMs: 20000, quantile: 0.2, now: t_ms });
 
     const affectResult = affect ? estimateAffect(map) : null;
     // 注入了分类器但没有预测结果、也没有事件、连 blendshape 都没有 → 没有任何可报的东西
@@ -247,7 +267,7 @@ export function createEmotionTracker({
       // 52 维原值（FR1 要求"保留 52 维原值"）：录制回放、基线核对、答辩证据都靠它
       values: roundMap(map),
       asym: asymmetry(map),
-      intensity: intensity(map, baseline?.regions ?? baselineRegions),
+      intensity: intensity(map, restReference ?? baseline?.regions ?? baselineRegions),
       blink: blinkStats(map),
       // FR2：动作直算的效价/唤醒 + 与标签的一致性（只报告矛盾，不互相修正）
       affect: affectResult
@@ -259,7 +279,11 @@ export function createEmotionTracker({
             : {}),
         }
         : undefined,
-      events: fired.length || gestured.length ? [...fired, ...gestured] : undefined,
+      events: (() => {
+        const all = [...pendingEvents, ...fired, ...gestured];
+        pendingEvents = [];
+        return all.length ? all : undefined;
+      })(),
       gaze: extras.gaze ?? undefined,
       head: extras.head ?? undefined,
     };

@@ -39,8 +39,45 @@
       table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
       th, td { text-align: left; padding: 2px 6px; border-bottom: 1px solid #e6e9ee; font-variant-numeric: tabular-nums; }
       th { color: #666; font-weight: 600; position: sticky; top: 0; background: #fbfcfd; }
-      .logwrap { max-height: 260px; overflow: auto; }
+      .logwrap { flex: 1 1 auto; min-height: 0; max-height: none; overflow: auto; }
       .good { color: #18794e; } .low { color: #b45309; } .unavailable { color: #b91c1c; }
+
+      /* ---- 布局：整页可滚；事件区固定高度、内部滚动（不吸附） ---- */
+      html { height: auto; }
+      body {
+        margin: 0;
+        padding: 10px 14px 24px;
+        display: block;          /* 不再用视口锁死，整页可以滚 */
+        overflow: visible;
+      }
+      h1 { font-size: 17px; margin: 0 0 2px; }
+      .sub { margin: 0 0 8px; font-size: 12px; }
+
+      .layout { display: flex; gap: 16px; align-items: flex-start; }
+      /* 左栏不再内部滚动：按钮跟着页面走，不会被挤掉 */
+      .left { flex: 0 0 480px; width: 480px; overflow: visible; }
+      .right { flex: 1 1 auto; min-width: 340px; display: block; }
+
+      /* 事件区：跟随页面正常滚动（不吸附），固定高度 + 内部滚动 */
+      .events-panel {
+        height: clamp(200px, 38vh, 420px);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        background: #fbfcfd;
+      }
+      .events-panel .logwrap { margin-top: 6px; }
+      .events-panel thead th { background: #fbfcfd; }
+
+      /* 其余数据面板跟着页面滚，不再各自滚动 */
+      .panels-scroll { overflow: visible; margin-top: 10px; }
+      .panels-scroll .panel + .panel { margin-top: 10px; }
+
+      @media (max-width: 900px) {
+        .layout { flex-direction: column; }
+        .left { flex: 1 1 auto; width: 100%; }
+        .events-panel { height: clamp(180px, 32vh, 320px); }
+      }
     </style>
   </head>
   <body>
@@ -79,6 +116,14 @@
           </label>
         </div>
 
+        <div class="panel" style="margin-top:10px">
+          <h2>权重包体检（可选）</h2>
+          <div class="row" style="margin-top:0">
+            <input type="file" id="bundle" multiple accept=".json,.pt,.onnx,.bin,.pth" />
+          </div>
+          <div class="kv" id="bundleOut">（未选择）选中 manifest.json + labels.json（+ 权重文件）即可校验</div>
+        </div>
+
         <div class="row">
           <button id="start">打开摄像头</button>
           <button id="stop" disabled>关闭摄像头</button>
@@ -104,6 +149,20 @@
 
       <!-- 右：数据 -->
       <div class="right">
+<div class="panel events-panel">
+          <h2>事件（最新在上）</h2>
+          <div class="logwrap">
+            <table>
+              <thead>
+                <tr><th>seq</th><th>t_ms</th><th>event</th><th>quality</th><th>confidence</th><th>model_version</th></tr>
+              </thead>
+              <tbody id="log"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panels-scroll">
+
         <div class="panel">
           <div class="row" style="margin-top:0">
             <h2 style="margin:0;flex:1">实时数据</h2>
@@ -143,25 +202,6 @@
           <h2>加载阶段</h2>
           <div class="kv" id="stages">（还没有阶段记录）</div>
         </div>
-
-        <div class="panel">
-          <h2>权重包体检（可选）</h2>
-          <div class="row" style="margin-top:0">
-            <input type="file" id="bundle" multiple accept=".json,.pt,.onnx,.bin,.pth" />
-          </div>
-          <div class="kv" id="bundleOut">（未选择）选中 manifest.json + labels.json（+ 权重文件）即可校验</div>
-        </div>
-
-        <div class="panel">
-          <h2>事件（最新在上）</h2>
-          <div class="logwrap">
-            <table>
-              <thead>
-                <tr><th>seq</th><th>t_ms</th><th>event</th><th>quality</th><th>confidence</th><th>model_version</th></tr>
-              </thead>
-              <tbody id="log"></tbody>
-            </table>
-          </div>
         </div>
       </div>
     </div>
@@ -479,6 +519,8 @@
           values: state.values,
           gaze: state.gaze,
           head: state.head,
+          // 亮度用于回放时的漂移检测（真实录制里很重要）
+          brightness: state.brightness ?? null,
         }));
         lines.push(JSON.stringify({ type: "stop" }));
         const blob = new Blob([lines.join("\n") + "\n"], { type: "application/x-ndjson" });

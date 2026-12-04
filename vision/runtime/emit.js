@@ -39,7 +39,7 @@ export function createSeqCounter(start = 0) {
  * @param {{t_ms:number,event:string,quality:string,confidence:number,labels?:object[],model_version?:string,classification_status?:string}} observation
  * @param {{sessionId:string, seq:number, v?:number}} context
  */
-export function toVisionFrame(observation, context) {
+export function toVisionFrame(observation, context, { contractVersion = 1 } = {}) {
   const frame = {
     v: context.v ?? 1,
     type: "vision.event",
@@ -53,12 +53,25 @@ export function toVisionFrame(observation, context) {
   if (observation.labels !== undefined) frame.labels = observation.labels;
   if (observation.model_version !== undefined) frame.model_version = observation.model_version;
   if (observation.classification_status !== undefined) frame.classification_status = observation.classification_status;
-  // FR1/FR2 的过程量：契约升版前服务端会忽略这些字段，但本机链路与调试面板要用
-  for (const key of EXTENDED_KEYS) {
-    if (observation[key] !== undefined) frame[key] = observation[key];
+
+  // 过程量（regions/asym/intensity/affect/events/blink/gaze/head/生命周期…）只在 v2 发。
+  // v1 契约的 vision.event 只声明了 seq/t_ms/event/confidence/quality + labels/model_version/
+  // classification_status；多发字段虽然会被 check_fields 放过，但那是"静默漂移"，
+  // 会让 v1 客户端不再具备 v1 语义，所以这里按版本显式裁剪。
+  if (Number(contractVersion) >= 2) {
+    for (const key of EXTENDED_KEYS) {
+      if (observation[key] !== undefined) frame[key] = observation[key];
+    }
   }
   return assertVisionFrame(frame);
 }
+
+/** 契约 v1 对 vision.event 允许的字段（common + required + optional），按 events.v1.json 推导 */
+export const V1_FRAME_KEYS = Object.freeze([
+  "v", "type", "session_id",
+  "seq", "t_ms", "event", "confidence", "quality",
+  "labels", "model_version", "classification_status",
+]);
 
 /** 过程量字段名（与服务端契约升版 proposal 保持一致）。 */
 export const EXTENDED_KEYS = [

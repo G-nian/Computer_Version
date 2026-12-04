@@ -95,18 +95,33 @@ const system = createVisionSystem(video, callbacks, {
 
 ```js
 import { createTransportAdapter } from "./api.js";
+import { attachVision } from "./attach.js";
 
 const transport = createTransportAdapter({
-  contractVersion: 1,          // 服务端升版后才改成 2
+  contractVersion: 1,               // 服务端升版后才改成 2
   serverSupportsAffectState: false, // 服务端真的支持了才置 true，否则不发
   send: (frame) => socket.send(JSON.stringify(frame)),
 });
 
-// 12 Hz 过程量
+// 组帧交给 attach：它补 v/type/session_id/seq，并按 contractVersion 裁剪字段
+const vision = attachVision({
+  video,
+  sessionId,
+  contractVersion: 1,               // 与 transport 保持一致
+  send: (frame) => transport.sendObservation(frame),
+  options: { get contractVersion() { return transport.contractVersion; } },
+});
+await vision.start();
+
+// 12 Hz 过程量（仅 v2 且服务端已支持时才会真正发出）
 const off = system.subscribe((state) => transport.sendState(state, { sessionId, seq: seq.next() }));
-// 离散事件
-onObservation: (obs) => transport.sendObservation(obs)
 ```
+
+**v1 帧只带契约声明的字段**：`toVisionFrame(obs, ctx)` 默认 `contractVersion=1`，
+会裁掉 `regions/asym/intensity/affect/events/blink/gaze/head/emission_status/label_version`
+以及生命周期字段（`phase/start_ms/peak_ms/peak_value/end_ms/duration_ms`）。
+这些字段只在 `contractVersion>=2` 时写入（`vision/tests/emit-contract.test.mjs` 有断言：
+v1 帧 key 集合与 `contracts/events.v1.json` 的 `common + required + optional` **完全一致**）。
 
 行为差异（已实现并有测试）：
 

@@ -237,7 +237,7 @@ egions | 眉 / 眼 / 口鼻 / 下颌的均值与峰值 | 52 维 blendshape 聚�
 2. **ffect 与标签只做一致性检查**（ffect.consistency 报告 agree/conflict），不互相修正——
    文档明确说由标签反推效价是循环论证；
 3. **契约尚未升版**：这些字段随 model_result 一起发出，但 pp/transport.py 目前只取
-   event/quality/at 与 labels[:8]，会忽略它们。等陈尧武升版后即可贯通；
+   event/quality/at 与 labels[:8]，会忽略这些**字段**。注意：`affect_state` 是**新事件名**，v1 枚举不接受，升版前客户端不发（见 `docs/contract-v2-proposal.md` 第 7 节）；
    emit.js 已放宽校验（extended fields），	ools/replay_contract.py 仍只按 v1 校验。
 
 

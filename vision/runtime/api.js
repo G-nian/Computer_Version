@@ -3,7 +3,9 @@
  *
  * 三个插槽（现在就能用，等对方交付后直接替换实现，不用改业务代码）：
  *   1. classifier  —— 表情/扩类模型（郭子毅）
- *   2. transport   —— 契约适配（陈尧武）：v1 丢弃 affect_state，v2 原样发出
+ *   2. transport   —— 契约适配（陈尧武）：服务端未升版时 affect_state **不能发**
+ *      （`validate_message` 会把未知 event 直接判为非法 → `session.error/INVALID_EVENT`），
+ *      所以默认不发；只有显式声明服务端已支持时才发。
  *   3. analysis    —— 姿态/手势分析（未来的手势模块）
  *
  * 另外提供一个门面 createVisionSystem()，页面/其他模块只依赖它，
@@ -26,7 +28,7 @@ export const ADAPTER_CONTRACTS = {
   transport: {
     required: ["send"],
     optional: ["contractVersion"],
-    description: "send(frame) 负责把一帧交给服务端；contractVersion<2 时 affect_state 会被丢弃",
+    description: "send(frame) 负责把一帧交给服务端；服务端未支持 affect_state 时客户端必须不发（发了会报错）",
   },
   analysis: {
     required: ["id", "run"],
@@ -52,21 +54,35 @@ function requireFields(slot, value) {
  * 陈尧武升版前 contractVersion=1：affect_state 直接丢弃，其余原样转交。
  * 升版后只把 contractVersion 改成 2，调用方一行不用改。
  */
-export function createTransportAdapter({ contractVersion = 1, send } = {}) {
+export function createTransportAdapter({
+  contractVersion = 1,
+  send,
+  /**
+   * 服务端是否**真的**支持 affect_state（契约已升版且 transport 已接收）。
+   * 默认 false：`validate_message` 会把未知 event 判为非法，
+   * 直接发 affect_state 会让每一帧都收到 `session.error/INVALID_EVENT`。
+   */
+  serverSupportsAffectState = false,
+} = {}) {
   if (typeof send !== "function") throw new Error("transport 缺少必填字段：send");
   const version = Number(contractVersion) || 1;
+  const canSendState = version >= 2 && Boolean(serverSupportsAffectState);
+
   return {
     contractVersion: version,
+    /** 当前是否允许发送 affect_state（供页面显示/日志用） */
+    affectStateEnabled: canSendState,
     /** 行为/标签事件：v1 与 v2 都原样转交 */
     sendObservation(observation) {
       if (!observation) return false;
-      if (observation.event === "affect_state" && version < 2) return false;
+      // affect_state 必须走 sendState：这里拦一道，避免误发导致服务端报错
+      if (observation.event === "affect_state") return false;
       send(observation);
       return true;
     },
-    /** 12 Hz 过程量：只有 v2 才转成 affect_state 帧发出去 */
+    /** 12 Hz 过程量：只有"契约已升版 + 服务端已支持"才发 */
     sendState(state, context) {
-      if (version < 2 || !state?.affect) return false;
+      if (!canSendState || !state?.affect) return false;
       send(toAffectStateFrame(state, context));
       return true;
     },

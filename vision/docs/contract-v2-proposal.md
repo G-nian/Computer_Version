@@ -2,7 +2,10 @@
 
 > 提出：王杰（`vision/runtime`）　目标读者：陈尧武（`contracts/`、`app/transport.py`）
 > 目的：把已经算出来的「过程数据」无损送到服务端，替换目前"只收 8 类标签、1.5 s 过期"的口径。
-> 兼容性：**纯增量**。服务端忽略未知字段即可，v1 客户端不受影响。
+> 兼容性：**不是「服务端自动忽略」**。当前 v1 服务端会对未知 event 直接判非法
+> （`tools/replay_contract.py:validate_message` 抛 ValueError，`app/transport.py:parse_frame`
+> 随后回 `session.error/INVALID_EVENT`），`model_result` 空 `labels` 也会被拒绝。
+> 因此本提案需要服务端**显式升版**；升版前客户端必须保持不发（仓库里有跨语言测试锁住这一点）。
 
 ## 1. 现在的问题（代码事实）
 
@@ -66,7 +69,11 @@ baseline_frames  本次强度所依据的基线帧数
 
 - `labels` 允许为空 **当且仅当** `emission_status="unknown"`（"没看清"是合法输出，见 §0.6 第 7 条）；
 - 新增可选字段：`regions, asym, intensity, affect, events, blink, gaze, head, emission_status, label_version, baseline_frames`；
-- 旧客户端不传这些字段 → 行为不变。
+- **现状不一致**：当前 v1 契约 `model_result.required.labels` 非空，
+  `tools/replay_contract.py:76-77` 与 `app/transport.py` 都会拒绝空 `labels`
+  （实测：`ValueError: model_result requires model_version and labels`）。
+  所以「空 labels + unknown」必须**随契约一起升版**，不能假设旧服务端兼容；
+- 旧客户端不传这些新字段 → 行为不变（字段级兼容成立；事件级不成立）。
 
 ## 4. 提案 C：服务端存储与消费（`transport.py` / `service.py`）
 
@@ -76,7 +83,7 @@ baseline_frames  本次强度所依据的基线帧数
 | `affect_history` | 保留最近 24 条（约 2 s @12 Hz）供"过程摘要"，**不落库**（隐私硬约束） |
 | 效价来源 | 直接用 `affect.valence/arousal`，**不再由标签反推**；标签只做一致性对照（`affect.consistency`） |
 | 截断 | `labels[:8]` 可保留；`affect` 字段不要截断 |
-| 未知事件 | 保持忽略（向前兼容） |
+| 未知事件 | **当前会拒绝**（枚举校验失败 → `session.error`）。升版时必须把 `affect_state` 加进 `vision_event` 枚举；不要依赖「未知事件被忽略」 |
 
 ## 5. 验收口径（与 §3.5 对齐）
 
@@ -96,5 +103,37 @@ import { toAffectStateFrame, VISION_EVENTS_V2 } from "./emit.js";
 const frame = toAffectStateFrame(state, { sessionId, seq: seq.next() });
 ```
 
-接入方式：`startVision(..., { contractVersion: 2 })` 时由调用方把 `affect_state` 一起送出；
-服务端升版前不要打开，否则会被 `transport.py` 丢弃（不会报错，但也没用）。
+接入方式（升版**之后**）：
+
+```js
+const transport = createTransportAdapter({
+  contractVersion: 2,
+  serverSupportsAffectState: true, // 必须显式声明：服务端已加枚举/字段
+  send: (frame) => socket.send(JSON.stringify(frame)),
+});
+```
+
+**服务端升版前不能打开**：`affect_state` 不在 v1 枚举里，`validate_message` 会判定非法，
+服务端回 `session.error/INVALID_EVENT`，而且是**每帧一条**（12 Hz 就是每秒 12 条错误）。
+客户端的 `createTransportAdapter` 默认 `serverSupportsAffectState: false`，
+在未声明支持前 `sendState()` 直接返回 false，不会发出去。
+
+## 7. 跨语言验证（已落地）
+
+不是「看代码觉得会被拒绝」，而是把 v2 帧真正交给服务端的校验器跑一遍：
+
+```powershell
+node vision/tools/make_v2_frames.mjs                 # 生成 vision/tests/fixtures/v2-frames.jsonl
+python -m pytest vision/tests/test_contract_v2_gate.py -q
+```
+
+断言（当前 v1 契约）：
+
+| 用例 | 结果 |
+| --- | --- |
+| `affect_state` | `validate_message` 抛 `ValueError: expected one of [...]`（枚举不含它） |
+| `model_result` + 空 `labels` | 抛 `ValueError: model_result requires model_version and labels` |
+| 两帧走 `app.transport.parse_frame` | 均抛 `ValueError`（真实入口的行为，随后回 `session.error`） |
+| `mouth_motion` 加未知字段（regions/affect/phase…） | **通过**（事件名合法时，未声明字段确实被忽略） |
+
+最后一行是唯一成立「忽略」的地方：**字段**被忽略，**事件名**不会。

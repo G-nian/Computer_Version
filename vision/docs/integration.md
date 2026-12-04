@@ -6,7 +6,8 @@
 本文档回答两件事：
 
 1. **别人怎么接进这个系统**（页面/其他模块消费视觉结果）；
-2. **系统怎么接别人的交付物**（模型、契约、手势分析），以及对方完成后**改哪一行**就能用。
+2. **系统怎么接别人的交付物**（模型、契约、手势分析），以及对方完成后**需要改哪些地方**、
+   前置条件是什么（有些不是「改一行」，而是「服务端先升版」）。
 
 ---
 
@@ -96,7 +97,8 @@ const system = createVisionSystem(video, callbacks, {
 import { createTransportAdapter } from "./api.js";
 
 const transport = createTransportAdapter({
-  contractVersion: 1,          // 升版后改成 2，其余代码不动
+  contractVersion: 1,          // 服务端升版后才改成 2
+  serverSupportsAffectState: false, // 服务端真的支持了才置 true，否则不发
   send: (frame) => socket.send(JSON.stringify(frame)),
 });
 
@@ -108,10 +110,11 @@ onObservation: (obs) => transport.sendObservation(obs)
 
 行为差异（已实现并有测试）：
 
-| contractVersion | 行为事件 | `affect_state` |
-| --- | --- | --- |
-| 1（当前） | 原样发 | **丢弃**（服务端不认） |
-| 2（升版后） | 原样发 | 转成合法 `affect_state` 帧发出 |
+| contractVersion | serverSupportsAffectState | 行为事件 | `affect_state` |
+| --- | --- | --- | --- |
+| 1（当前） | — | 原样发 | **客户端不发**（服务端会拒绝：枚举里没有它） |
+| 2 | false（默认） | 原样发 | **仍不发**（防误发导致每帧 `session.error`） |
+| 2 | true | 原样发 | 转成合法帧发出（需服务端已加枚举/字段） |
 
 ### 2.3 分析插槽（手势/姿态，未定归属）
 
@@ -136,15 +139,17 @@ const gesture = createAnalysisProvider({
 
 | 交付物 | 提供方 | 我们这边状态 | 对方完成后要改 |
 | --- | --- | --- | --- |
-| 真实表情/扩类权重 | 郭子毅 | 预处理、权重包校验、可注入接口、体检页全就绪 | 注入 `emotionClassifier`（1 行） |
-| 契约 v2（`affect_state` + 新字段） | 陈尧武 | 提案、帧构造与校验、适配器全就绪 | `contractVersion: 2`（1 行） |
+| 真实表情/扩类权重 | 郭子毅 | 预处理、权重包校验、可注入接口、体检页全就绪 | 构造 `createOnnxClassifier(...)`，通过 `emotionClassifier` 传入（并置 `useWorker:false`） |
+| 契约 v2（`affect_state` + 新字段） | 陈尧武 | 客户端就绪：帧构造/校验/适配器 + **跨语言拒绝验证**；服务端未启用 | 服务端先加枚举与字段，再同时打开 `contractVersion: 2` + `serverSupportsAffectState: true` |
 | 手势/姿态模型或规则 | 待定 | 调度器 + 分析插槽 + 测试就绪 | 实现 `run()` 并注册 |
 | 10 分钟录像 | 王杰本人 | 回放台 + 页面一键报告就绪 | 录一段放进 `vision/recordings/` |
 
 ## 四、版本与兼容
 
 - `VISION_API_VERSION` 在插槽语义变化时 +1；
-- 契约版本独立于接口版本：接口 v1 同时支持 `contractVersion` 1 与 2；
+- 契约版本独立于接口版本：接口 v1 支持 `contractVersion` 1 与 2，但 **2 必须有服务端配合**
+  （`affect_state` 不在 v1 枚举里，发了会被 `validate_message` 判非法并回 `session.error`）；
+- 跨语言证据：`vision/tests/test_contract_v2_gate.py`（v2 帧必被拒绝；合法事件的多余字段才被忽略）；
 - 所有插槽都会在**构造时校验**（缺字段直接抛错），避免"接上了但静默不生效"。
 
 ## 五、权重包就绪体检（郭子毅交付当天用它验收）

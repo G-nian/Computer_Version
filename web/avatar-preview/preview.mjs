@@ -129,6 +129,7 @@ function setWeather(value) {
   const selected = Object.hasOwn(WEATHER_NAMES, value) ? value : "clear";
   stage.dataset.weather = selected;
   if (weatherPreset.value !== selected) weatherPreset.value = selected;
+  sceneView?.setWeather(selected);
   livePanel?.timeline.config("scene.weather", "天气 · " + WEATHER_NAMES[selected]);
 }
 
@@ -671,6 +672,8 @@ async function initialize() {
   sceneView = mountScene({
     room: stage.querySelector(".stage-room"),
     toggle: document.querySelector("#ambient"),
+    ambientPreset: document.querySelector("#ambient-preset"),
+    ambientVolume: document.querySelector("#ambient-volume"),
     status: document.querySelector("#ambient-status"),
     config: scenes,
     manifestUrl: sceneUrl,

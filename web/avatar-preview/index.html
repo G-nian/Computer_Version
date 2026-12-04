@@ -176,11 +176,24 @@
       <div class="checks">
         <label><input id="anchors" type="checkbox" checked> 显示锚点</label>
         <label id="reference-option"><input id="reference" type="checkbox"> 显示表情参考图</label>
-        <label><input id="ambient" type="checkbox" disabled> 环境声</label>
       </div>
       <dl id="anchor-coordinates" aria-label="锚点坐标"></dl>
       <a id="expression-sheet" hidden target="_blank" rel="noopener">查看表情对照板</a>
-      <p id="ambient-status" class="hint" role="status" hidden></p>
+      <fieldset class="ambient-controls">
+        <legend>背景声音</legend>
+        <label><input id="ambient" type="checkbox" disabled> 环境声</label>
+        <div class="ambient-options">
+          <label for="ambient-preset">声音
+            <select id="ambient-preset" aria-label="选择环境声" disabled>
+              <option value="auto">跟随场景和天气</option>
+            </select>
+          </label>
+          <label for="ambient-volume">音量
+            <input id="ambient-volume" aria-label="环境声音量" type="range" min="0" max="100" value="60" disabled>
+          </label>
+        </div>
+        <p id="ambient-status" class="hint" role="status" hidden></p>
+      </fieldset>
       <div id="replay-controls" hidden>
         <p class="hint">离线样例 · 模拟播放时钟</p>
         <div class="buttons">

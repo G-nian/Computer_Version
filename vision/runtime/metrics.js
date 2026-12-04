@@ -205,15 +205,34 @@ export function summarizeStates(states, options = {}) {
     if (labelsSeen[i].label !== labelsSeen[i - 1].label) flips += 1;
   }
 
-  const restThreshold = options.restThreshold ?? 0.05;
-  let zeroAfterMs = null;
-  for (let i = intensities.length - 1; i >= 0; i -= 1) {
-    if (intensities[i].overall > restThreshold) {
-      const next = intensities.slice(i + 1).find((item) => item.overall <= 0.01);
-      zeroAfterMs = next ? next.t_ms - intensities[i].t_ms : null;
-      break;
-    }
+  // 静息归零：真实数据里"强度"是相对基线的量，静息时不会到 0（实测中位数约 0.09、
+  // p10 约 0.03），所以不能用绝对值判定。这里改用"回到你自己的静息地板"：
+  //   地板 floor = 强度序列的 p10；
+  //   活动片段 = 连续 > floor + 0.06；
+  //   归零耗时 = 片段结束后，强度首次 <= floor + 0.02 的时间差。
+  // 取这些耗时的 P95 作为 zeroAfterRestMs（单次抖动不会主导）。
+  const sortedIntensity = [...intensities].map((item) => item.overall).sort((a, b) => a - b);
+  const floor = sortedIntensity.length
+    ? sortedIntensity[Math.floor((sortedIntensity.length - 1) * 0.1)]
+    : 0;
+  const activeLevel = floor + 0.06;
+  const restLevel = floor + 0.02;
+  const zeroDurations = [];
+  let zeroUnclosed = 0;
+  for (let i = 0; i < intensities.length; i += 1) {
+    if (intensities[i].overall <= activeLevel) continue;
+    let end = i;
+    while (end + 1 < intensities.length && intensities[end + 1].overall > activeLevel) end += 1;
+    let next = end + 1;
+    while (next < intensities.length && intensities[next].overall > restLevel) next += 1;
+    if (next < intensities.length) zeroDurations.push(intensities[next].t_ms - intensities[end].t_ms);
+    else zeroUnclosed += 1;
+    i = end;
   }
+  zeroDurations.sort((a, b) => a - b);
+  const zeroAfterMs = zeroDurations.length
+    ? zeroDurations[Math.min(zeroDurations.length - 1, Math.round((zeroDurations.length - 1) * 0.95))]
+    : null;
 
   return {
     durationMs,
@@ -238,6 +257,9 @@ export function summarizeStates(states, options = {}) {
     },
     intensity: {
       zeroAfterRestMs: zeroAfterMs,
+      zeroSamples: zeroDurations.length,
+      zeroUnclosed,
+      restFloor: round2(floor),
       peak: intensities.reduce((max, item) => Math.max(max, item.overall), 0),
     },
     pass: {
@@ -254,7 +276,9 @@ export function metricsToMarkdown(metrics, title = "视觉性能基线") {
   const rows = [
     ["事件起止延迟 P95", "≤300 ms", `${metrics.events.latencyP95Ms ?? "—"} ms（P50 ${metrics.events.latencyP50Ms ?? "—"} ms）`, cell(metrics.pass.latency)],
     ["标签翻转率", "≤1 次/2 s", `${metrics.labels.flipsPer2s}`, cell(metrics.pass.flips)],
-    ["静息后强度归零", "≤1500 ms", `${metrics.intensity.zeroAfterRestMs ?? "—"} ms`, cell(metrics.pass.zero)],
+    ["静息后强度归零（回到静息地板）", "≤1500 ms",
+      `${metrics.intensity.zeroAfterRestMs == null ? "—" : Math.round(metrics.intensity.zeroAfterRestMs)} ms（样本 ${metrics.intensity.zeroSamples ?? 0}${metrics.intensity.zeroUnclosed ? `，未闭合 ${metrics.intensity.zeroUnclosed}` : ""}）`,
+      cell(metrics.pass.zero)],
     ["stop 之后的输出", "0 条", `${metrics.afterStopOutputs ?? 0} 条`, cell(metrics.pass.stop)],
   ];
   const lines = [
@@ -266,6 +290,7 @@ export function metricsToMarkdown(metrics, title = "视觉性能基线") {
     "",
     `- 时长：${(metrics.durationMs / 1000).toFixed(1)} s · 过程量 ${metrics.outputStates ?? "—"} 条 · 事件 ${metrics.events.total} 条`,
     `- 事件分布：${Object.entries(metrics.events.byKind).map(([key, count]) => `${key}×${count}`).join("、") || "无"}`,
+    `- 事件截断：${metrics.events.truncated ?? 0} 条（单次活动超过 8 s 上限时自动分段）`,
     `- 标签变化：${metrics.labels.flips} 次（序列 ${metrics.labels.sequence.join(" → ") || "无"}）`,
     "",
     "> 隐私：本报告只含**聚合指标**（延迟/翻转/归零/条数）与标签序列，"

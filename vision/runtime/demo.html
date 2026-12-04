@@ -479,6 +479,8 @@
           values: state.values,
           gaze: state.gaze,
           head: state.head,
+          // 亮度用于回放时的漂移检测（真实录制里很重要）
+          brightness: state.brightness ?? null,
         }));
         lines.push(JSON.stringify({ type: "stop" }));
         const blob = new Blob([lines.join("\n") + "\n"], { type: "application/x-ndjson" });

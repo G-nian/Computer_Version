@@ -1283,6 +1283,42 @@ function round3(value) {
 }
 
 /**
+ * 滚动静息参考：从最近一段时间的区域峰值里取低分位，作为"这个人此刻的静息水平"。
+ *
+ * 为什么需要：一次性校准基线会在长会话里漂移（光照、坐姿、疲劳都会让静息 blendshape 变化）。
+ * 实测 10 分钟数据里，校准 1.2 s 得到的基线让后期静息强度仍停在 0.09 左右，
+ * 导致"静息归零"指标失真（P95 31.9 s）。
+ *
+ * 用低分位（默认 p20）而不是均值：均值会被微笑/说话片段抬高。
+ */
+
+/**
+ * @param {{t:number, regions:Record<string,{mean:number,peak:number}>}[]} history 就地维护的历史
+ * @param {{windowMs?:number, quantile?:number, now?:number}} [options]
+ * @returns {Record<string,{peak:number}>|null}
+ */
+function rollingRestReference(history, { windowMs = 20000, quantile = 0.2, now = null } = {}) {
+  if (!Array.isArray(history) || history.length === 0) return null;
+  const cutoff = (now ?? history[history.length - 1].t) - windowMs;
+  // 就地裁剪，避免数组无限增长
+  while (history.length && history[0].t < cutoff) history.shift();
+  if (history.length < 5) return null;
+
+  const names = Object.keys(history[history.length - 1].regions ?? {});
+  const reference = {};
+  for (const name of names) {
+    const values = history
+      .map((item) => item.regions?.[name]?.peak)
+      .filter((value) => Number.isFinite(value))
+      .sort((a, b) => a - b);
+    if (!values.length) continue;
+    const index = Math.min(values.length - 1, Math.max(0, Math.floor((values.length - 1) * quantile)));
+    reference[name] = { peak: values[index], mean: values[index] };
+  }
+  return Object.keys(reference).length ? reference : null;
+}
+
+/**
  * M2：加载期视觉校准（docs/demo-development-baseline.md §2）。
  *
  * 页面加载时取相机约 1–2 秒画面，回答四个问题，供页面设定角色初始注视与构图：
@@ -1545,6 +1581,7 @@ function round3(value) {
 
 
 
+
 const EMOTION_MODEL_VERSION = "blendshape-au-v1";
 const EMOTION_LABEL_IDS = [
   "neutral", "happiness", "surprise", "sadness",
@@ -1659,6 +1696,8 @@ function createEmotionTracker({
   let lastEmission = "unknown";
   // 52 维个人基线（calibrate.js 产出）；没有它时强度用默认静息先验
   let baselineRegions = null;
+  // 滚动静息参考：长会话里一次性基线会漂移（实测 10 分钟后静息强度仍 ~0.09）
+  const restHistory = [];
 
   /** 校准完成后注入基线；只保留在内存里（文档 §0.4 隐私约束） */
   function setBaseline(baseline) {
@@ -1674,6 +1713,7 @@ function createEmotionTracker({
     lastEmission = "unknown";
     detector?.reset();
     gestures?.reset();
+    restHistory.length = 0;
   }
 
   /**
@@ -1737,6 +1777,11 @@ function createEmotionTracker({
       lastEmit = t_ms;
     }
 
+    // 维护滚动静息参考（只存区域峰值，20 s 窗口）
+    const regionsNow = regionStats(map);
+    restHistory.push({ t: t_ms, regions: regionsNow });
+    const restReference = rollingRestReference(restHistory, { windowMs: 20000, quantile: 0.2, now: t_ms });
+
     const affectResult = affect ? estimateAffect(map) : null;
     // 注入了分类器但没有预测结果、也没有事件、连 blendshape 都没有 → 没有任何可报的东西
     if (!sorted && !fired.length && !hasMap) return null;
@@ -1773,7 +1818,7 @@ function createEmotionTracker({
       // 52 维原值（FR1 要求"保留 52 维原值"）：录制回放、基线核对、答辩证据都靠它
       values: roundMap(map),
       asym: asymmetry(map),
-      intensity: intensity(map, baseline?.regions ?? baselineRegions),
+      intensity: intensity(map, restReference ?? baseline?.regions ?? baselineRegions),
       blink: blinkStats(map),
       // FR2：动作直算的效价/唤醒 + 与标签的一致性（只报告矛盾，不互相修正）
       affect: affectResult

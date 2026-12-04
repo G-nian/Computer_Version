@@ -1,4 +1,4 @@
-export function mountScene({ room, toggle, status, config, manifestUrl }) {
+export function mountScene({ room, toggle, status, config, manifestUrl, onAmbientChange = () => {} }) {
   const url = (path) => new URL(path, manifestUrl).href;
   room.style.backgroundImage = [config.window, config.room].map((path) => "url(" + url(path) + ")").join(", ");
   for (const [name, preset] of Object.entries(config.presets)) {
@@ -51,11 +51,14 @@ export function mountScene({ room, toggle, status, config, manifestUrl }) {
       pauseTimer = setTimeout(() => {
         for (const { audio } of tracks.values()) audio.pause();
       }, 185);
+      onAmbientChange(false, "环境声已关闭");
       return;
     }
     try {
       await start();
-      if (request === soundRequest) fade(240);
+      if (request !== soundRequest) return;
+      fade(240);
+      onAmbientChange(true, "环境声已开启");
     } catch {
       if (request !== soundRequest) return;
       toggle.checked = false;
@@ -63,6 +66,7 @@ export function mountScene({ room, toggle, status, config, manifestUrl }) {
       for (const { audio } of tracks.values()) audio.pause();
       status.textContent = "环境声暂时无法播放";
       status.hidden = false;
+      onAmbientChange(false, status.textContent);
     }
   });
   toggle.disabled = false;

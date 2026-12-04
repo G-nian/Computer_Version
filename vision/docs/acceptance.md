@@ -49,7 +49,7 @@ Get-ChildItem vision/tests -Filter *.test.mjs | Sort-Object Name |
 ```bash
 # macOS / Linux / CI
 node --version
-node --test "vision/tests/*.test.mjs"
+node --test vision/tests/*.test.mjs   # 不加引号，交给 shell 展开
 python -m pytest vision/tests -q
 python tools/replay_contract.py
 ```

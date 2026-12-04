@@ -120,6 +120,14 @@
           </label>
         </div>
 
+        <div class="panel" style="margin-top:10px">
+          <h2>权重包体检（可选）</h2>
+          <div class="row" style="margin-top:0">
+            <input type="file" id="bundle" multiple accept=".json,.pt,.onnx,.bin,.pth" />
+          </div>
+          <div class="kv" id="bundleOut">（未选择）选中 manifest.json + labels.json（+ 权重文件）即可校验</div>
+        </div>
+
         <div class="row">
           <button id="start">打开摄像头</button>
           <button id="stop" disabled>关闭摄像头</button>
@@ -197,14 +205,6 @@
         <div class="panel">
           <h2>加载阶段</h2>
           <div class="kv" id="stages">（还没有阶段记录）</div>
-        </div>
-
-        <div class="panel">
-          <h2>权重包体检（可选）</h2>
-          <div class="row" style="margin-top:0">
-            <input type="file" id="bundle" multiple accept=".json,.pt,.onnx,.bin,.pth" />
-          </div>
-          <div class="kv" id="bundleOut">（未选择）选中 manifest.json + labels.json（+ 权重文件）即可校验</div>
         </div>
         </div>
       </div>

@@ -33,9 +33,11 @@ function fakeCrop(source, box, { size } = {}) {
   return { data, width: size, height: size };
 }
 
-function fakeRuntime(count) {
+function fakeRuntime(count, outputName = "probabilities") {
   const ort = { Tensor: class { constructor(type, data, dims) { this.type = type; this.data = data; this.dims = dims; } } };
-  const session = { run: () => ({ probabilities: { data: new Float32Array(count).fill(1 / count) } }) };
+  const session = {
+    run: () => ({ [outputName]: { data: new Float32Array(count).fill(1 / count) } }),
+  };
   return { ort, session };
 }
 
@@ -91,10 +93,15 @@ export function checkBundle(dir) {
   add("结构校验", described.ok, described.ok ? "通过" : described.problems.join("；"));
   if (!described.ok) report.missing.push("符合规范的结构（见上一条）");
 
-  if (described.readyForInference) {
+  const hasIoNames = typeof manifest.io?.input === "string" && !!manifest.io.input
+    && typeof manifest.io?.output === "string" && !!manifest.io.output;
+  add("io 名称", hasIoNames, hasIoNames ? `${manifest.io.input} → ${manifest.io.output}` : "manifest.io 缺少 input/output（也可在调用时显式传参）");
+  if (!hasIoNames) report.missing.push("manifest.io.input / io.output");
+
+  if (described.readyForInference && hasIoNames) {
     // 推理链路演练：数量、顺序、形状、归一化
     try {
-      const { ort, session } = fakeRuntime(manifest.label_order.length);
+      const { ort, session } = fakeRuntime(manifest.label_order.length, manifest.io.output);
       const classifier = createOnnxClassifier({ manifest, labels, ort, session, crop: fakeCrop });
       const labelsOut = classifier.predict({ source: {}, box: { x0: 0.3, y0: 0.3, x1: 0.7, y1: 0.7 } });
       const okOrder = labelsOut.length === manifest.label_order.length;
@@ -123,7 +130,7 @@ if (process.argv[1] && process.argv[1].endsWith("model_readiness.mjs")) {
   for (const check of report.checks) {
     console.log(`  ${check.ok ? "✅" : "❌"} ${check.name.padEnd(12)} ${check.detail}`);
   }
-  console.log(`\n结论：${report.ready ? "✅ 可以直接推理（页面注入 ort/session 即可）" : "⚠️ 尚不可推理"}`);
+  console.log(`\n结论：${report.ready ? "✅ 结构就绪（真实 ONNX 需异步改造；同步路径注入会显式报错）" : "⚠️ 尚不可推理"}`);
   if (!report.ready && report.missing.length) {
     console.log("还缺：");
     for (const item of report.missing) console.log(`  · ${item}`);

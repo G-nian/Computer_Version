@@ -184,6 +184,12 @@ export function createEmotionTracker({
     let weak = true;
     if (labelDue) {
       const scores = active.predict({ blendshapes: faceBlendshapes, t_ms, quality, ...extras });
+      // 分类器若返回 Promise（真实 ONNX 就是异步的），不能静默当作"没有结果"
+      if (scores && typeof scores.then === "function") {
+        throw new Error(
+          "表情分类器返回了 Promise：当前 tracker 为同步路径，异步推理尚未接入（真实 ONNX 需先做异步改造）"
+        );
+      }
       if (Array.isArray(scores) && scores.length > 0) {
         const byId = new Map(scores.map((item) => [item.label_id, item.score]));
         smoothed = smoothed === null

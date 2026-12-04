@@ -42,5 +42,9 @@
     "file": "weights.bin",
     "sha256": "fdeab9acf3710362bd2658cdc9a29e8f9c757fcf9811603a8c447cd1d9151108"
   },
-  "note": "dry-run 夹具：用于验证权重包就绪体检与推理链路，不是真实权重"
+  "note": "dry-run 夹具：用于验证权重包就绪体检与推理链路，不是真实权重",
+  "io": {
+    "input": "input",
+    "output": "probabilities"
+  }
 }

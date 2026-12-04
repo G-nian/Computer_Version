@@ -50,6 +50,7 @@ function bundle(overrides = {}) {
       exif_transpose: true,
     },
     threshold: 0.4,
+    io: { input: "input", output: "probabilities" },
     labels_file: "labels.json",
     label_order: ["neutral", "happiness", "surprise", "sadness"],
     weights: { file: "weights.pt", sha256: "a".repeat(64) },
@@ -197,5 +198,17 @@ test("createOnnxClassifier：fixture 包与缺失运行时要明确拒绝，不�
   assert.throws(
     () => createOnnxClassifier({ manifest: bundle({ threshold: 2 }), labels: LABELS }),
     /未通过校验/
+  );
+});
+
+test("tracker：分类器返回 Promise 时显式报错，不能静默不发标签", () => {
+  const fake = createClassifier({
+    modelVersion: "async-fake",
+    predict: () => Promise.resolve([{ label_id: "happiness", score: 0.8 }]),
+  });
+  const tracker = createEmotionTracker({ classifier: fake, intervalMs: 0 });
+  assert.throws(
+    () => tracker.update([{ categories: [{ categoryName: "jawOpen", score: 0.2 }] }], 1000, "good"),
+    /Promise|异步/
   );
 });

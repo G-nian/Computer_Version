@@ -82,12 +82,26 @@ window.visionDemo = {
 const system = createVisionSystem(video, callbacks, { emotion: true });
 
 // 交付后：注入真实模型（权重包先过 validateBundle）
-const classifier = createOnnxClassifier({ manifest, labels, ort, session });
+const classifier = createOnnxClassifier({
+  manifest,
+  labels,
+  ort,
+  session,
+  // 输入/输出名来自 manifest.io（或显式传 inputName/outputName），不写死
+});
 const system = createVisionSystem(video, callbacks, {
   emotionClassifier: classifier,  // ← 唯一改动
   useWorker: false,               // 真实模型依赖 ESM 运行时，只能主线程
 });
 ```
+
+> ⚠️ **当前限制（已知，需改造）**：`onnxruntime-web` 的 `session.run()` 返回 **Promise**，
+> 而 tracker 与帧循环目前是**同步**的。为了让"接上了但不生效"变成"接上了立刻报错"：
+> · `createOnnxClassifier` 检测到 Promise 会抛明确错误（不再静默不发标签）；
+> · 注入的任意 classifier 若返回 Promise，`emotion.update()` 也会抛错。
+>
+> 即：**本版本只完成结构校验与同步适配器验证**；真实权重接入前需要把 classifier/tracker
+> 改成异步并贯通主线程与 Worker 帧循环。在完成异步改造前，请不要直接注入真实 session。
 
 ### 2.2 契约插槽（陈尧武）
 
@@ -184,7 +198,11 @@ node vision/tools/model_readiness.mjs --bundle <权重包目录>
 | `推理链路` | 用假运行时跑一次 224×224 NCHW 推理，类别数/顺序正确 |
 | `归一化` | ImageNet mean/std 与训练侧一致 |
 
-结论只有两种：`✅ 可以直接推理`（退出码 0）或 `⚠️ 尚不可推理` + **还缺什么**清单。
+结论只有两种：`✅ 结构就绪`（退出码 0）或 `⚠️ 尚不可推理` + **还缺什么**清单。
+
+> 体检里的「推理链路」用的是**同步假运行时**。`onnxruntime-web` 的真实 `run()` 返回 Promise，
+> 当前 tracker 是同步路径：注入真实 session 会**显式报错**，不会静默不发标签。
+> 异步改造完成前，"结构就绪"不等于"可以直接上线"。
 
 仓库里有两份夹具可直接对照：
 

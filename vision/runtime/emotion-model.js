@@ -63,6 +63,16 @@ export function validateBundle({ manifest, labels = null } = {}) {
     } else if (!/^[0-9a-f]{64}$/i.test(manifest.weights.sha256)) {
       problems.push("weights.sha256 应为 64 位十六进制");
     }
+    // 注意：io 名称允许由调用方用 inputName/outputName 显式提供，
+    // 所以这里不强制；真正解析不到时 createOnnxClassifier 会给出明确错误。
+    if (manifest.io !== undefined) {
+      if (typeof manifest.io?.input !== "string" || !manifest.io.input) {
+        problems.push("io.input 必须是非空字符串");
+      }
+      if (typeof manifest.io?.output !== "string" || !manifest.io.output) {
+        problems.push("io.output 必须是非空字符串");
+      }
+    }
 
     if (labels) {
       const ids = Array.isArray(labels.labels) ? labels.labels.map((row) => row?.label_id) : [];
@@ -162,7 +172,16 @@ export function describeBundle({ manifest, labels = null, weightsSha256 = null }
  * @param {object} options.session  ort.InferenceSession
  * @param {(source:any, box:any)=>any} [options.crop] 自定义裁剪（默认 cropFaceTo224）
  */
-export function createOnnxClassifier({ manifest, labels = null, ort, session, crop = cropFaceTo224 } = {}) {
+export function createOnnxClassifier({
+  manifest,
+  labels = null,
+  ort,
+  session,
+  crop = cropFaceTo224,
+  /** 输入/输出名：优先取显式参数，其次 manifest.io，**不写死**（真实权重常与默认名不同） */
+  inputName = null,
+  outputName = null,
+} = {}) {
   const report = validateBundle({ manifest, labels });
   if (!report.ok) {
     throw new Error("权重包未通过校验：" + report.problems.join("；"));
@@ -173,6 +192,18 @@ export function createOnnxClassifier({ manifest, labels = null, ort, session, cr
   if (!ort || typeof ort.Tensor !== "function" || !session) {
     throw new Error("createOnnxClassifier: 需要已创建的 ort 与 session（运行时由页面注入）");
   }
+
+  // 输入/输出名必须来自 manifest 或显式参数。写死 "input"/"probabilities"
+  // 在接真实权重时极容易对不上，而且报错会发生在推理阶段，很难定位。
+  const inputKey = inputName ?? manifest.io?.input;
+  const outputKey = outputName ?? manifest.io?.output;
+  if (typeof inputKey !== "string" || !inputKey) {
+    throw new Error("缺少输入名：请在 manifest.io.input 或参数 inputName 中指定（不写死默认名）");
+  }
+  if (typeof outputKey !== "string" || !outputKey) {
+    throw new Error("缺少输出名：请在 manifest.io.output 或参数 outputName 中指定（不写死默认名）");
+  }
+
   const labelOrder = manifest.label_order;
 
   return createClassifier({
@@ -185,8 +216,21 @@ export function createOnnxClassifier({ manifest, labels = null, ort, session, cr
       const tensor = toNCHWTensor(imageData, { mean: PREPROCESS.mean, std: PREPROCESS.std, scale: PREPROCESS.scale });
       if (!tensor) return null;
       const input = new ort.Tensor("float32", tensor, [1, 3, PREPROCESS.resize[0], PREPROCESS.resize[1]]);
-      const output = session.run({ input }); // 同步 API 由调用方按运行时版本适配
-      const scores = Array.from(output?.probabilities?.data ?? output);
+      const output = session.run({ [inputKey]: input });
+
+      // onnxruntime-web 的 InferenceSession.run() 返回 Promise。
+      // 当前 tracker 是同步的，Promise 会被当作"没有结果"，从而**静默不发标签**——
+      // 这正是接口层最需要避免的"接上了但不生效"。所以这里显式失败。
+      if (output && typeof output.then === "function") {
+        throw new Error(
+          "session.run() 返回了 Promise：onnxruntime-web 的推理是异步的，" +
+          "当前 tracker/帧循环仍是同步路径（真实模型接入需先做异步改造）。" +
+          "本版本只完成结构校验与同步适配器验证，请勿直接注入真实 session。"
+        );
+      }
+
+      const raw = output?.[outputKey] ?? output;
+      const scores = Array.from(raw?.data ?? raw);
       if (scores.length !== labelOrder.length) {
         throw new Error(`输出维度 ${scores.length} 与 label_order ${labelOrder.length} 不一致`);
       }

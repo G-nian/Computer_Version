@@ -34,6 +34,7 @@ function manifest(overrides = {}) {
       exif_transpose: true,
     },
     threshold: 0.4,
+    io: { input: "input", output: "probabilities" },
     labels_file: "labels.json",
     label_order: ["neutral", "happiness", "surprise", "sadness"],
     weights: { file: "weights.pt", sha256: "a".repeat(64) },
@@ -71,10 +72,17 @@ function fakeRuntime(probabilities = [0.05, 0.7, 0.15, 0.1]) {
   const session = {
     run(inputs) {
       assert.ok(inputs.input, "推理必须传入 input 张量");
+      // 输出名来自 manifest.io.output，而不是写死的 "probabilities"
       return { probabilities: { data: new Float32Array(probabilities) } };
     },
   };
-  return { ort, session, seen };
+  const asyncSession = {
+    run() {
+      // onnxruntime-web 的真实行为：返回 Promise
+      return Promise.resolve({ probabilities: { data: new Float32Array(probabilities) } });
+    },
+  };
+  return { ort, session, asyncSession, seen };
 }
 
 test("就绪演练（一）：权重包通过校验后，分类器能完成一次完整推理", () => {
@@ -141,4 +149,40 @@ test("就绪演练（五）：归一化数值与训练规格一致（ImageNet）
   assert.ok(Math.abs(tensor[0] - (1 - 0.485) / 0.229) < 1e-5);
   assert.ok(Math.abs(tensor[1] - (0 - 0.456) / 0.224) < 1e-5);
   assert.ok(Math.abs(tensor[2] - (128 / 255 - 0.406) / 0.225) < 1e-5);
+});
+
+test("就绪演练（六）：真实 session.run 返回 Promise 时必须显式失败，不能静默不发标签", () => {
+  const { ort, asyncSession } = fakeRuntime();
+  const classifier = createOnnxClassifier({
+    manifest: manifest(),
+    labels: LABELS,
+    ort,
+    session: asyncSession,
+    crop: fakeCrop,
+  });
+  assert.throws(
+    () => classifier.predict({ source: {}, box: {} }),
+    /Promise|异步/
+  );
+});
+
+test("就绪演练（七）：manifest 未声明 io.input/io.output 时直接报错（不写死默认名）", () => {
+  const badIo = manifest({ io: undefined });
+  const { ort, session } = fakeRuntime();
+  assert.throws(
+    () => createOnnxClassifier({ manifest: badIo, labels: LABELS, ort, session, crop: fakeCrop }),
+    /io\.input|未通过校验/
+  );
+
+  // 也可以不走 manifest，用显式参数覆盖
+  const ok = createOnnxClassifier({
+    manifest: badIo,
+    labels: LABELS,
+    ort,
+    session,
+    crop: fakeCrop,
+    inputName: "input",
+    outputName: "probabilities",
+  });
+  assert.ok(Array.isArray(ok.predict({ source: {}, box: {} })));
 });

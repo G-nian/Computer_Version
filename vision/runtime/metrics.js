@@ -196,9 +196,11 @@ export function computeMetrics(frames, options = {}) {
   const danglingList = Array.from(episodes.values())
     .filter((record) => record.end_ms === null && record.start_ms < lastT - 8000)
     .map((record) => ({ kind: record.kind, start_ms: record.start_ms }));
+  // 复位检查保留为**参考信息**（能发现状态机卡住），但不再作为归零判定。
+  // 判定回到口径 A：强度回落到静息地板（≤1500 ms），见 docs/open-issues/baseline-drift.md。
   result.reset = { dangling, stale, episodes: episodes.size, danglingList };
-  result.pass.zero = dangling === 0 && stale === 0;
-  result.pass.zeroBasis = "event-state-reset";
+  result.pass.zero = result.intensity.zeroAfterRestMs !== null && result.intensity.zeroAfterRestMs <= 1500;
+  result.pass.zeroBasis = "intensity-to-rest-floor";
   result.events.latencyP50Ms = percentile(result.events.latencySamples, 0.5);
   result.events.latencyP95Ms = percentile(result.events.latencySamples, 0.95);
   result.pass.latency = result.events.latencySamples.length === 0
@@ -319,8 +321,8 @@ export function metricsToMarkdown(metrics, title = "视觉性能基线") {
   const rows = [
     ["事件起止延迟 P95", "≤300 ms", `${metrics.events.latencyP95Ms ?? "—"} ms（P50 ${metrics.events.latencyP50Ms ?? "—"} ms）`, cell(metrics.pass.latency)],
     ["标签翻转率", "≤1 次/2 s", `${metrics.labels.flipsPer2s}`, cell(metrics.pass.flips)],
-    ["静息后状态复位", "0 悬空 / 0 泄漏",
-      `悬空 ${metrics.reset?.dangling ?? "—"} 条 · 泄漏 ${metrics.reset?.stale ?? "—"} 条`,
+    ["静息后强度归零（口径 A）", "≤1500 ms",
+      `${metrics.intensity.zeroAfterRestMs == null ? "—" : Math.round(metrics.intensity.zeroAfterRestMs)} ms（静息地板 ${metrics.intensity.restFloor ?? "—"}）`,
       cell(metrics.pass.zero)],
     ["stop 之后的输出", "0 条", `${metrics.afterStopOutputs ?? 0} 条`, cell(metrics.pass.stop)],
   ];
@@ -334,10 +336,15 @@ export function metricsToMarkdown(metrics, title = "视觉性能基线") {
     `- 时长：${(metrics.durationMs / 1000).toFixed(1)} s · 过程量 ${metrics.outputStates ?? "—"} 条 · 事件 ${metrics.events.total} 条`,
     `- 事件分布：${Object.entries(metrics.events.byKind).map(([key, count]) => `${key}×${count}`).join("、") || "无"}`,
     `- 事件截断：${metrics.events.truncated ?? 0} 条（单次活动超过 8 s 上限时自动分段）`,
+    `- 状态复位（参考）：悬空 ${metrics.reset?.dangling ?? "—"} · 泄漏 ${metrics.reset?.stale ?? "—"}`,
+
     `- 标签变化：${metrics.labels.flips} 次（序列 ${metrics.labels.sequence.join(" → ") || "无"}）`,
     "",
     "> 隐私：本报告只含**聚合指标**（延迟/翻转/归零/条数）与标签序列，"
     + "不含 52 维原值、画面、会话 id 或时间戳；数据仅在本机生成与保存。",
   ];
-  return lines.join("\n");
+  const text = lines.join("\n");
+  return metrics.pass.zero === false
+    ? text + "\n\n> ⚠️ 归零未达标属于**已知问题**，已移交（见 docs/open-issues/baseline-drift.md），确认前不计为通过。"
+    : text;
 }

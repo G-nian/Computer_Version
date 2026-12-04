@@ -1674,6 +1674,8 @@ function createEmotionTracker({
   affect = true,
   events = true,
   consistency = true,
+  /** 静息参考提供者：默认滚动静息（20 s p20）。接手“基线漂移”问题的人可注入自己的实现。 */
+  restReferenceProvider = null,
   /** 只在标签变化/置信度跳变时发 model_result，避免 4 Hz 稳定刷屏 */
   onlyOnChange = true,
 } = {}) {
@@ -1787,7 +1789,9 @@ function createEmotionTracker({
     // 维护滚动静息参考（只存区域峰值，20 s 窗口）
     const regionsNow = regionStats(map);
     restHistory.push({ t: t_ms, regions: regionsNow });
-    const restReference = rollingRestReference(restHistory, { windowMs: 20000, quantile: 0.2, now: t_ms });
+    const restReference = restReferenceProvider
+      ? restReferenceProvider({ history: restHistory, regions: regionsNow, now: t_ms })
+      : rollingRestReference(restHistory, { windowMs: 20000, quantile: 0.2, now: t_ms });
 
     const affectResult = affect ? estimateAffect(map) : null;
     // 注入了分类器但没有预测结果、也没有事件、连 blendshape 都没有 → 没有任何可报的东西

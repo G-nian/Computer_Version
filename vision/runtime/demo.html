@@ -42,27 +42,45 @@
       .logwrap { flex: 1 1 auto; min-height: 0; max-height: none; overflow: auto; }
       .good { color: #18794e; } .low { color: #b45309; } .unavailable { color: #b91c1c; }
 
-      /* ---- 视口布局：一屏内同时看到摄像头与事件；只让事件/数据区滚动 ---- */
-      html, body { height: 100%; }
-      body { margin: 0; padding: 10px 14px; display: flex; flex-direction: column; overflow: hidden; }
+      /* ---- 布局：整页可滚；事件区固定（sticky）并可内部滚动 ---- */
+      html { height: auto; }
+      body {
+        margin: 0;
+        padding: 10px 14px 24px;
+        display: block;          /* 不再用视口锁死，整页可以滚 */
+        overflow: visible;
+      }
       h1 { font-size: 17px; margin: 0 0 2px; }
       .sub { margin: 0 0 8px; font-size: 12px; }
-      .layout { flex: 1 1 auto; min-height: 0; display: flex; gap: 16px; align-items: stretch; }
-      .left { flex: 0 0 480px; width: 480px; display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
-      .right { flex: 1 1 auto; min-width: 340px; display: flex; flex-direction: column; min-height: 0; gap: 10px; }
 
-      /* 事件面板固定高度、内部滚动，始终可见 */
-      .events-panel { flex: 0 0 auto; height: clamp(180px, 38vh, 380px); display: flex; flex-direction: column; overflow: hidden; }
+      .layout { display: flex; gap: 16px; align-items: flex-start; }
+      /* 左栏不再内部滚动：按钮跟着页面走，不会被挤掉 */
+      .left { flex: 0 0 480px; width: 480px; overflow: visible; }
+      .right { flex: 1 1 auto; min-width: 340px; display: block; }
+
+      /* 事件区：跟随页面滚动时吸附在顶部，自身固定高度 + 内部滚动 */
+      .events-panel {
+        position: sticky;
+        top: 8px;
+        z-index: 3;
+        height: clamp(200px, 38vh, 420px);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        background: #fbfcfd;
+        box-shadow: 0 6px 16px rgba(15, 23, 42, 0.08);
+      }
       .events-panel .logwrap { margin-top: 6px; }
       .events-panel thead th { background: #fbfcfd; }
 
-      /* 其余数据面板在下面独立滚动，不影响事件区 */
-      .panels-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 4px; }
+      /* 其余数据面板跟着页面滚，不再各自滚动 */
+      .panels-scroll { overflow: visible; margin-top: 10px; }
       .panels-scroll .panel + .panel { margin-top: 10px; }
 
-      @media (max-height: 720px) {
-        .sub { display: none; }
-        .events-panel { height: clamp(150px, 32vh, 300px); }
+      @media (max-width: 900px) {
+        .layout { flex-direction: column; }
+        .left { flex: 1 1 auto; width: 100%; }
+        .events-panel { height: clamp(180px, 32vh, 320px); }
       }
     </style>
   </head>

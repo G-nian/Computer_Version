@@ -93,6 +93,7 @@
         <div class="row">
           <button id="report" disabled>生成基线报告</button>
           <button id="downloadReport" disabled>下载 .md</button>
+          <button id="exportJsonl" disabled>导出录像 JSONL</button>
           <span class="note" id="reportHint">打开摄像头即开始记录，关闭后可生成报告</span>
         </div>
         <p class="note">
@@ -189,6 +190,7 @@
       const clearBtn = document.getElementById("clear");
       const reportBtn = document.getElementById("report");
       const downloadReportBtn = document.getElementById("downloadReport");
+      const exportJsonlBtn = document.getElementById("exportJsonl");
       const reportHint = document.getElementById("reportHint");
       const reportOut = document.getElementById("reportOut");
       const clearHint = document.getElementById("clearHint");
@@ -350,6 +352,7 @@
         reportOut.textContent = "（关闭摄像头后点「生成基线报告」）";
         reportBtn.disabled = true;
         downloadReportBtn.disabled = true;
+        exportJsonlBtn.disabled = true;
         calibrationEl.textContent = "（尚未完成校准）";
         stages.length = 0;
         renderStages();
@@ -462,6 +465,29 @@
         link.download = "vision-baseline-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".md";
         link.click();
         setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      });
+
+      // 导出录像（JSONL）：只含 52 维动作值 + 头姿/视线，不含画面，可直接喂回放台
+      exportJsonlBtn.addEventListener("click", () => {
+        if (!lastSession || lastSession.length === 0) {
+          reportHint.textContent = "这次会话没有记录到过程量";
+          return;
+        }
+        const lines = lastSession.map((state) => JSON.stringify({
+          t_ms: state.t_ms,
+          quality: state.quality ?? "good",
+          values: state.values,
+          gaze: state.gaze,
+          head: state.head,
+        }));
+        lines.push(JSON.stringify({ type: "stop" }));
+        const blob = new Blob([lines.join("\n") + "\n"], { type: "application/x-ndjson" });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = "vision-recording-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".jsonl";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        reportHint.textContent = `已导出 ${lastSession.length} 帧（仅动作数据，无画面）`;
       });
 
       // 唯一对外接口：别人的模块（手势/姿态/新模型）从这里接
@@ -631,6 +657,7 @@
         delegateEl.disabled = false;
         lastSession = sessionStates;
         reportBtn.disabled = !sessionStates || sessionStates.length === 0;
+        exportJsonlBtn.disabled = reportBtn.disabled;
         reportHint.textContent = `已记录 ${sessionStates?.length ?? 0} 条过程量，可生成基线报告`;
         statusEl.textContent = "已关闭摄像头（应只上报一次 unavailable，且不影响文字入口）";
         syncClearButton();

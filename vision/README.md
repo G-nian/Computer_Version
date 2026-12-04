@@ -288,7 +288,7 @@ node vision/tools/make_demo_recording.mjs          # 生成合成样例（可选
 node vision/tools/replay_metrics.mjs --input vision/tests/fixtures/replay-demo.jsonl
 ```
 
-真实录像：用 `demo.html` 的「开始录制」按 12 Hz 导出 JSONL（含 52 维原值），放进
+真实录像：用 `demo.html` 打开摄像头录制 → 关闭后点「**导出录像 JSONL**」（只含动作值，无画面），放进
 `vision/recordings/`（已 gitignore）即可复算，格式见 `vision/docs/recordings-format.md`。
 回放台同时支持 MediaPipe 原生的 `blendshapes` 形态，不需要改代码。
 

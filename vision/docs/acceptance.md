@@ -101,11 +101,13 @@ node vision/tools/replay_metrics.mjs --input vision/recordings/synthetic-10min.j
 | --- | --- |
 | 负责人 | 王杰 |
 | 补测日期 | **2026-12-06** |
-| 素材 | 10 分钟真实会话（`demo.html` 录制按钮导出 JSONL，含 52 维原值） |
+| 素材 | 10 分钟真实会话（`demo.html` 录制后点「导出录像 JSONL」，只含动作值无画面） |
 | 复算 | `node vision/tools/replay_metrics.mjs --input vision/recordings/<file>.jsonl --md <out>.md` |
 | 产出 | 事件 P95 / 翻转率 / 静息归零 / stop 后输出，与合成样例对照 |
 
 补测完成后把 `metrics-*.md` 附到 PR #19 评论，并同步本节状态。
+
+录制脚本与环境检查见 `vision/docs/recording-guide.md`（10 分钟脚本、导出方式、交付方式、隐私说明）。
 
 
 | 项 | 值 |

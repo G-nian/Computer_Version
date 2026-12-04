@@ -22,7 +22,8 @@
 
 ## 怎么产生
 
-1. **页面录制**（推荐）：`demo.html` 的「开始录制」会按 12 Hz 收集过程量并下载 `.jsonl`；
+1. **页面录制**（推荐）：`demo.html` 打开摄像头即开始记录，关闭后点「**导出录像 JSONL**」
+   下载 `.jsonl`（只含动作值，无画面）。详细录制脚本见 `docs/recording-guide.md`；
 2. **回放台自测**：`node vision/tools/make_demo_recording.mjs` 生成 `demo-30s.jsonl`（合成样例）。
 
 ## 怎么算基线

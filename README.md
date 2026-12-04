@@ -1,11 +1,6 @@
 # Computer_Version
 A Project Designed for Computer Version Course Coverd by Grade 2026 Group No.1 YunNan Normal University
 
-## 郭子毅 · 片段采集与训练 v2
-
-双击 `vision/training/collector/start-collection.cmd` 打开本地采集台（也可在仓库根运行 `python -m vision.training.v2.serve`）；摄像头画面只在浏览器处理，导出 52 维动作特征与独立标注。
-完整步骤见 [采集、双人标注与训练说明](vision/training/v2/README.md)；环境与逐字节复现见 [训练环境记录](vision/training/training-environment.md)，效价→情绪的边界见 [效价到情绪](vision/training/valence-to-emotion.md)。新增四类为研究候选，尚无真实采集数据或真实识别成绩。
-
 ## 普绪喀的回信 · 周末开发入口
 
 全组按 2026 年 11 月 28–29 日集中开发。先看[六人分工与两天联调时间表](docs/weekend-development.md)，再按自己的模块接接口。

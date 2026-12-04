@@ -5,6 +5,7 @@ import unittest
 
 try:
     import numpy  # noqa: F401
+    import torch  # noqa: F401
 except ModuleNotFoundError as error:
     raise unittest.SkipTest(
         f'v2 training deps missing ({error.name}): install vision/training/v2/requirements.txt in a separate env')

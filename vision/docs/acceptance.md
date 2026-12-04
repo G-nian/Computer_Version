@@ -8,7 +8,7 @@
 | 2 | v1 帧 key 集合的契约断言 | ✅ | `vision/tests/emit-contract.test.mjs`（4 项） |
 | 3 | Node 测试命令与输出 | ✅ 142 项 / 19 文件 | 命令见下；完整输出见 PR #19 第十二节（折叠块） |
 | 4 | 真实 ONNX 异步方案，或明确限制 + 显式失败测试 | **明确限制 + 显式失败** | `vision/tests/onnx-dryrun.test.mjs`（六/七）、`emotion-model.test.mjs`（tracker Promise） |
-| 5 | 10 分钟真实录像的回放指标 | **待补测** | 负责人：王杰；补测日期：**2026-12-06**；工具与流程已就绪（见下） |
+| 5 | 10 分钟真实录像的回放指标 | **合成样例已跑通；真机待补测** | 合成 10 分钟：`vision/docs/samples/metrics-synthetic-10min.md`；负责人：王杰；补测日期：**2026-12-06** |
 
 ## 1. 契约版本：明确「服务端未启用」
 
@@ -71,7 +71,42 @@ Get-ChildItem vision/tests -Filter *.test.mjs | Sort-Object Name |
 
 在完成上述改造前，**服务端与页面都不应注入真实 session**（会显式报错，不会静默）。
 
-## 5. 真实录像：待补测（负责人与日期）
+## 5. 10 分钟回放：合成样例已跑通，真机待补测
+
+### 5.1 合成 10 分钟（工具链验证，非真机指标）
+
+```powershell
+node vision/tools/make_long_recording.mjs --minutes 10 --out vision/recordings/synthetic-10min.jsonl
+node vision/tools/replay_metrics.mjs --input vision/recordings/synthetic-10min.jsonl \
+  --md vision/docs/samples/metrics-synthetic-10min.md
+```
+
+结果（7230 帧 / 599.9 s / 12 Hz，覆盖静息、说话、微笑、抬眉、眨眼、视线偏离、转头、点头、摇头）：
+
+| 指标 | 目标 | 实测 | 判定 |
+| --- | --- | --- | --- |
+| 事件起止延迟 P95 | ≤300 ms | **249 ms**（P50 83 ms） | ✅ |
+| 标签翻转率 | ≤1 次/2s | **0.13** | ✅ |
+| 静息后强度归零 | ≤1500 ms | **83 ms** | ✅ |
+| stop 之后输出 | 0 条 | **0 条** | ✅ |
+
+事件共 538 条（含 `mouth_motion` 267 次起、`head_turn` 25 对、表情 5 类各 ~19 对、手势若干），
+`truncated` 为 0。样例报告已入库：`vision/docs/samples/metrics-synthetic-10min.md`。
+
+> 这套数字**只说明工具链在 10 分钟规模上可用**，不代表真人指标；真机指标仍需按 5.2 补测。
+
+### 5.2 真机补测（负责人与日期）
+
+| 项 | 值 |
+| --- | --- |
+| 负责人 | 王杰 |
+| 补测日期 | **2026-12-06** |
+| 素材 | 10 分钟真实会话（`demo.html` 录制按钮导出 JSONL，含 52 维原值） |
+| 复算 | `node vision/tools/replay_metrics.mjs --input vision/recordings/<file>.jsonl --md <out>.md` |
+| 产出 | 事件 P95 / 翻转率 / 静息归零 / stop 后输出，与合成样例对照 |
+
+补测完成后把 `metrics-*.md` 附到 PR #19 评论，并同步本节状态。
+
 
 | 项 | 值 |
 | --- | --- |

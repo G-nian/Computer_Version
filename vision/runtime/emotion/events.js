@@ -8,13 +8,16 @@
  */
 
 /** 事件类型（与文档 4.1 的 events 列表一致）。 */
+/**
+ * 表情侧只负责"面部动作单元"事件。
+ * 转头（head_turn）由 signals.js 从关键点判定；点头/摇头/歪头由 gestures.js 判定，
+ * 这里不再重复定义——否则同一次转头会产出两条事件，而且阈值量纲会各说各话。
+ */
 export const EVENT_KINDS = [
   "brow_flash",
   "smile_onset",
   "lip_press",
   "gaze_aversion",
-  "nod",
-  "head_turn",
   "blink",
 ];
 
@@ -27,8 +30,6 @@ export const DEFAULT_EVENT_THRESHOLDS = {
   smile_onset: { on: 0.3, off: 0.15, minMs: 120 },
   lip_press: { on: 0.28, off: 0.14, minMs: 120 },
   gaze_aversion: { on: 0.6, off: 0.4, minMs: 200 },
-  nod: { on: 0.3, off: 0.15, minMs: 100 },
-  head_turn: { on: 0.42, off: 0.26, minMs: 120 },
   blink: { on: 0.5, off: 0.25, minMs: 40 },
 };
 

@@ -11,6 +11,7 @@
 
 import { createEmotionTracker } from "./emotion.js";
 import { createCalibration } from "./calibrate.js";
+import { createPipeline } from "./pipeline.js";
 
 function percentile(values, p) {
   if (!values.length) return null;
@@ -21,6 +22,35 @@ function percentile(values, p) {
 
 function round2(value) {
   return Math.round(value * 100) / 100;
+}
+
+/** 帧序列里只有 blendshape 时，合成一张标准正脸，供质量评估与头姿计算使用 */
+export function syntheticLandmarks({ yaw = 0, pitch = 0, roll = 0 } = {}) {
+  const points = Array.from({ length: 478 }, () => ({ x: 0.5, y: 0.5 }));
+  const box = { x0: 0.3, y0: 0.2, x1: 0.7, y1: 0.8 };
+  const cx = (box.x0 + box.x1) / 2;
+  const cy = (box.y0 + box.y1) / 2;
+  // headPose 的 yaw = (nose.x - centerX) * 100，这里反解
+  const noseX = cx + yaw / 100;
+  points[1] = { x: noseX, y: cy };                 // noseTip
+  points[10] = { x: cx, y: box.y0 + 0.05 };        // forehead
+  points[152] = { x: cx, y: box.y1 - 0.02 };       // chin
+  const half = 0.12;
+  const tilt = (roll * Math.PI) / 180;
+  points[33] = { x: cx - half, y: cy - half * Math.tan(tilt) };            // leftEyeOuter
+  points[133] = { x: cx - half * 0.5, y: cy - half * 0.5 * Math.tan(tilt) };
+  points[362] = { x: cx + half * 0.5, y: cy + half * 0.5 * Math.tan(tilt) };
+  points[263] = { x: cx + half, y: cy + half * Math.tan(tilt) };            // rightEyeOuter
+  // 其余点铺在脸框内，保证 faceBox 面积与真实人脸同量级
+  for (let i = 0; i < points.length; i += 1) {
+    if (points[i].x === 0.5 && points[i].y === 0.5) {
+      points[i] = {
+        x: box.x0 + ((i % 17) / 17) * (box.x1 - box.x0),
+        y: box.y0 + ((i % 23) / 23) * (box.y1 - box.y0),
+      };
+    }
+  }
+  return points;
 }
 
 function toBlendshapes(frame) {
@@ -40,6 +70,10 @@ export function computeMetrics(frames, options = {}) {
   });
   const calibration = calibrateMs > 0 ? createCalibration({ durationMs: calibrateMs }) : null;
 
+  // 行为事件（mouth_motion / head_turn / unavailable）由 signals 流水线产出；
+  // 表情与手势事件由 emotion tracker 产出。回放台两条都跑，避免"只统计了一半"。
+  const signalPipeline = createPipeline({ calibrateMs: 0 });
+  const signalEvents = [];
   const states = [];
   let stoppedAt = null;
   let afterStop = 0;
@@ -59,6 +93,31 @@ export function computeMetrics(frames, options = {}) {
     const blendshapes = toBlendshapes(frame);
     if (!blendshapes) continue;
     const quality = frame.quality ?? "good";
+
+    // 只有 blendshape 的帧：合成一张正脸，让行为事件（嘴部/转头）与质量评估都能工作
+    const landmarks = frame.landmarks
+      ?? syntheticLandmarks({
+        yaw: frame.head?.yaw ?? 0,
+        pitch: frame.head?.pitch ?? 0,
+        roll: frame.head?.roll ?? 0,
+      });
+
+    // 行为流水线：校准期也照常跑（calibrateMs=0，不做静默），保证事件统计完整
+    const signalObservation = signalPipeline.feed({
+      t_ms: frame.t_ms,
+      landmarks,
+      blendshapes,
+      brightness: frame.brightness ?? 130,
+    });
+    if (signalObservation) {
+      signalEvents.push({
+        kind: signalObservation.event,
+        state: signalObservation.phase ?? "start",
+        start_ms: signalObservation.start_ms ?? signalObservation.t_ms,
+        announce_ms: signalObservation.t_ms,
+        latency_ms: signalObservation.t_ms - (signalObservation.start_ms ?? signalObservation.t_ms),
+      });
+    }
 
     if (calibration && !calibration.done()) {
       calibration.add({
@@ -89,6 +148,27 @@ export function computeMetrics(frames, options = {}) {
   }
 
   const result = summarizeStates(states, { durationMs: firstT === null ? 0 : lastT - firstT });
+  // 把行为事件并入统计（summarizeStates 只统计 emotion tracker 的事件）。
+  // 延迟只统计"每次动作的第一条"：持续说话会按冷却刷新 start，
+  // 把刷新也计入的话 P95 会被拖到秒级（实测 4648 ms），失去意义。
+  const episodes = new Set();
+  for (const event of signalEvents) {
+    const key = `${event.kind}:${event.state}`;
+    result.events.byKind[key] = (result.events.byKind[key] ?? 0) + 1;
+    result.events.total += 1;
+    if (event.state === "start") {
+      const episodeKey = `${event.kind}:${event.start_ms}`;
+      if (!episodes.has(episodeKey)) {
+        episodes.add(episodeKey);
+        result.events.latencySamples.push(event.latency_ms);
+      }
+    }
+  }
+  result.events.latencyP50Ms = percentile(result.events.latencySamples, 0.5);
+  result.events.latencyP95Ms = percentile(result.events.latencySamples, 0.95);
+  result.pass.latency = result.events.latencySamples.length === 0
+    ? null
+    : (result.events.latencyP95Ms ?? 0) <= 300;
   return {
     ...result,
     frames: frames.length,
@@ -147,6 +227,7 @@ export function summarizeStates(states, options = {}) {
       }, {}),
       latencyP50Ms: percentile(latency, 0.5),
       latencyP95Ms: percentile(latency, 0.95),
+      latencySamples: latency, // 供 computeMetrics 合并行为事件后重算
       truncated: events.filter((item) => item.truncated).length,
     },
     labels: {

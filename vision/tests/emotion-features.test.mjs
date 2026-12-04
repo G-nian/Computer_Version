@@ -98,7 +98,9 @@ test("事件检测：起止成对出现，带峰值；单帧噪声不产生事�
 });
 
 test("事件检测：7 类事件都在枚举里，且 gaze/head 缺失时不误发", () => {
-  assert.deepEqual(EVENT_KINDS, ["brow_flash", "smile_onset", "lip_press", "gaze_aversion", "nod", "head_turn", "blink"]);
+  // 表情侧只负责面部动作单元：head_turn 由 signals 判定、nod/head_turn 等姿态手势由 gestures 判定，
+  // 这里不再重复定义（否则同一动作会出两条事件）。
+  assert.deepEqual(EVENT_KINDS, ["brow_flash", "smile_onset", "lip_press", "gaze_aversion", "blink"]);
   const detector = createEventDetector();
   const events = detector.update({ map: {}, t_ms: 0 });
   assert.equal(events.length, 0);

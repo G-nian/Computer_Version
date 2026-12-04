@@ -42,7 +42,7 @@
       .logwrap { flex: 1 1 auto; min-height: 0; max-height: none; overflow: auto; }
       .good { color: #18794e; } .low { color: #b45309; } .unavailable { color: #b91c1c; }
 
-      /* ---- 布局：整页可滚；事件区固定（sticky）并可内部滚动 ---- */
+      /* ---- 布局：整页可滚；事件区固定高度、内部滚动（不吸附） ---- */
       html { height: auto; }
       body {
         margin: 0;
@@ -58,17 +58,13 @@
       .left { flex: 0 0 480px; width: 480px; overflow: visible; }
       .right { flex: 1 1 auto; min-width: 340px; display: block; }
 
-      /* 事件区：跟随页面滚动时吸附在顶部，自身固定高度 + 内部滚动 */
+      /* 事件区：跟随页面正常滚动（不吸附），固定高度 + 内部滚动 */
       .events-panel {
-        position: sticky;
-        top: 8px;
-        z-index: 3;
         height: clamp(200px, 38vh, 420px);
         display: flex;
         flex-direction: column;
         overflow: hidden;
         background: #fbfcfd;
-        box-shadow: 0 6px 16px rgba(15, 23, 42, 0.08);
       }
       .events-panel .logwrap { margin-top: 6px; }
       .events-panel thead th { background: #fbfcfd; }

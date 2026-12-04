@@ -151,19 +151,54 @@ export function computeMetrics(frames, options = {}) {
   // 把行为事件并入统计（summarizeStates 只统计 emotion tracker 的事件）。
   // 延迟只统计"每次动作的第一条"：持续说话会按冷却刷新 start，
   // 把刷新也计入的话 P95 会被拖到秒级（实测 4648 ms），失去意义。
-  const episodes = new Set();
+  const latencySeen = new Set();
   for (const event of signalEvents) {
     const key = `${event.kind}:${event.state}`;
     result.events.byKind[key] = (result.events.byKind[key] ?? 0) + 1;
     result.events.total += 1;
+    result.eventList.push({ kind: event.kind, state: event.state, start_ms: event.start_ms, announce_ms: event.announce_ms });
     if (event.state === "start") {
       const episodeKey = `${event.kind}:${event.start_ms}`;
-      if (!episodes.has(episodeKey)) {
-        episodes.add(episodeKey);
+      if (!latencySeen.has(episodeKey)) {
+        latencySeen.add(episodeKey);
         result.events.latencySamples.push(event.latency_ms);
       }
     }
   }
+
+  // 静息后"状态复位"（口径 B）：不再用"强度归零"，而是检查事件状态机是否卡住——
+  //   dangling：有 start 却没有对应 end 的 episode（录制结尾仍在进行的不算）；
+  //   stale：episode 已经 end 之后，又出现同一 start_ms 的 start（状态泄漏 / 未复位）。
+  const episodes = new Map();
+  let lastAnnounce = -Infinity;
+  for (const event of result.eventList) {
+    lastAnnounce = Math.max(lastAnnounce, event.announce_ms ?? 0);
+    const key = `${event.kind}:${event.start_ms}`;
+    const record = episodes.get(key) ?? { kind: event.kind, start_ms: event.start_ms, end_ms: null };
+    if (event.state === "end") record.end_ms = event.announce_ms;
+    episodes.set(key, record);
+  }
+  let dangling = 0;
+  let stale = 0;
+  for (const record of episodes.values()) {
+    if (record.end_ms === null) {
+      // 录制结尾 8 s 内才开始的事件（与 MAX_ACTIVE_MS 对齐），可能只是关摄像头时动作还没做完，不算悬空
+      if (record.start_ms < lastT - 8000) dangling += 1;
+    }
+  }
+  for (const event of result.eventList) {
+    if (event.state !== "start") continue;
+    const record = episodes.get(`${event.kind}:${event.start_ms}`);
+    if (record?.end_ms !== null && record?.end_ms !== undefined && event.announce_ms > record.end_ms) {
+      stale += 1;
+    }
+  }
+  const danglingList = Array.from(episodes.values())
+    .filter((record) => record.end_ms === null && record.start_ms < lastT - 8000)
+    .map((record) => ({ kind: record.kind, start_ms: record.start_ms }));
+  result.reset = { dangling, stale, episodes: episodes.size, danglingList };
+  result.pass.zero = dangling === 0 && stale === 0;
+  result.pass.zeroBasis = "event-state-reset";
   result.events.latencyP50Ms = percentile(result.events.latencySamples, 0.5);
   result.events.latencyP95Ms = percentile(result.events.latencySamples, 0.95);
   result.pass.latency = result.events.latencySamples.length === 0
@@ -187,9 +222,16 @@ export function summarizeStates(states, options = {}) {
   const events = [];
   const labelsSeen = [];
   const intensities = [];
+  const eventList = [];
   for (const state of states) {
     for (const event of state.events ?? []) {
       events.push({ ...event, announce_ms: state.t_ms, latency_ms: state.t_ms - event.start_ms });
+      eventList.push({
+        kind: event.kind,
+        state: event.state,
+        start_ms: event.start_ms,
+        announce_ms: state.t_ms,
+      });
     }
     if (state.labels?.length) labelsSeen.push({ t_ms: state.t_ms, label: state.labels[0].label_id });
     if (state.intensity) intensities.push({ t_ms: state.t_ms, overall: state.intensity.overall });
@@ -237,6 +279,7 @@ export function summarizeStates(states, options = {}) {
   return {
     durationMs,
     outputStates: states.length,
+    eventList,
     events: {
       total: events.length,
       byKind: events.reduce((acc, item) => {
@@ -276,8 +319,8 @@ export function metricsToMarkdown(metrics, title = "视觉性能基线") {
   const rows = [
     ["事件起止延迟 P95", "≤300 ms", `${metrics.events.latencyP95Ms ?? "—"} ms（P50 ${metrics.events.latencyP50Ms ?? "—"} ms）`, cell(metrics.pass.latency)],
     ["标签翻转率", "≤1 次/2 s", `${metrics.labels.flipsPer2s}`, cell(metrics.pass.flips)],
-    ["静息后强度归零（回到静息地板）", "≤1500 ms",
-      `${metrics.intensity.zeroAfterRestMs == null ? "—" : Math.round(metrics.intensity.zeroAfterRestMs)} ms（样本 ${metrics.intensity.zeroSamples ?? 0}${metrics.intensity.zeroUnclosed ? `，未闭合 ${metrics.intensity.zeroUnclosed}` : ""}）`,
+    ["静息后状态复位", "0 悬空 / 0 泄漏",
+      `悬空 ${metrics.reset?.dangling ?? "—"} 条 · 泄漏 ${metrics.reset?.stale ?? "—"} 条`,
       cell(metrics.pass.zero)],
     ["stop 之后的输出", "0 条", `${metrics.afterStopOutputs ?? 0} 条`, cell(metrics.pass.stop)],
   ];

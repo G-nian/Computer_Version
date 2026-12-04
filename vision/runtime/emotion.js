@@ -136,6 +136,8 @@ export function createEmotionTracker({
   let baselineRegions = null;
   // 滚动静息参考：长会话里一次性基线会漂移（实测 10 分钟后静息强度仍 ~0.09）
   const restHistory = [];
+  // 事件在"本帧不发状态"时被算出来不能丢：先排队，等下一次输出带上
+  let pendingEvents = [];
 
   /** 校准完成后注入基线；只保留在内存里（文档 §0.4 隐私约束） */
   function setBaseline(baseline) {
@@ -152,6 +154,7 @@ export function createEmotionTracker({
     detector?.reset();
     gestures?.reset();
     restHistory.length = 0;
+    pendingEvents = [];
   }
 
   /**
@@ -182,7 +185,11 @@ export function createEmotionTracker({
     const stateDue = t_ms - lastStateEmit >= stateIntervalMs;
     // 标签只在 good 质量下发（低光/偏头时不编情绪）
     const labelDue = quality === "good" && t_ms - lastEmit >= intervalMs;
-    if (!stateDue && !labelDue) return null;
+    if (!stateDue && !labelDue) {
+      // 这一帧不发状态，但已检测到的事件（尤其是 end）必须排队，否则状态机会卡住
+      if (fired.length || gestured.length) pendingEvents.push(...fired, ...gestured);
+      return null;
+    }
 
     let sorted = null;
     let weak = true;
@@ -268,7 +275,11 @@ export function createEmotionTracker({
             : {}),
         }
         : undefined,
-      events: fired.length || gestured.length ? [...fired, ...gestured] : undefined,
+      events: (() => {
+        const all = [...pendingEvents, ...fired, ...gestured];
+        pendingEvents = [];
+        return all.length ? all : undefined;
+      })(),
       gaze: extras.gaze ?? undefined,
       head: extras.head ?? undefined,
     };

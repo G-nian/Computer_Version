@@ -9,6 +9,7 @@ import {
   createTransportAdapter,
 } from "../runtime/api.js";
 import { createEmotionTracker } from "../runtime/emotion.js";
+import { createSeqCounter } from "../runtime/emit.js";
 
 const blend = (pairs) => [{ categories: pairs.map(([categoryName, score]) => ({ categoryName, score })) }];
 
@@ -26,39 +27,83 @@ test("接口版本与插槽契约是显式声明的", () => {
   }
 });
 
-test("transport v1：affect_state 被丢弃，其它事件照常转交", () => {
+test("transport：裸 observation 会被组帧（v/type/session_id/seq 齐全）", () => {
   const sent = [];
-  const adapter = createTransportAdapter({ contractVersion: 1, send: (frame) => sent.push(frame) });
+  const adapter = createTransportAdapter({
+    contractVersion: 1,
+    sessionId: "S-frame",
+    seq: createSeqCounter(0),
+    send: (frame) => sent.push(frame),
+  });
 
-  assert.equal(adapter.sendObservation({ event: "model_result" }), true);
+  assert.equal(adapter.sendObservation({ t_ms: 850, event: "mouth_motion", quality: "good", confidence: 0.72 }), true);
+  assert.equal(sent.length, 1);
+  const frame = sent[0];
+  assert.equal(frame.v, 1);
+  assert.equal(frame.type, "vision.event");
+  assert.equal(frame.session_id, "S-frame");
+  assert.equal(frame.seq, 0);
+  assert.equal(frame.event, "mouth_motion");
+  assert.equal(frame.confidence, 0.72);
+  // v1 不应带过程量
+  assert.deepEqual(
+    Object.keys(frame).sort(),
+    ["confidence", "event", "quality", "seq", "session_id", "t_ms", "type", "v"].sort()
+  );
+});
+
+test("transport：seq 可用数字、计数器或函数", () => {
+  const frames = [];
+  const send = (frame) => frames.push(frame);
+
+  const numeric = createTransportAdapter({ sessionId: "S", seq: 10, send });
+  numeric.sendObservation({ t_ms: 1, event: "mouth_motion", quality: "good", confidence: 0.6 });
+  numeric.sendObservation({ t_ms: 2, event: "mouth_motion", quality: "good", confidence: 0.6 });
+
+  const fn = createTransportAdapter({ sessionId: "S", seq: () => 42, send });
+  fn.sendObservation({ t_ms: 3, event: "unavailable", quality: "unavailable", confidence: 0 });
+
+  assert.deepEqual(frames.map((item) => item.seq), [10, 11, 42]);
+});
+
+test("transport：没给 sessionId/seq 又要发裸 observation → 明确报错（不静默发半成品）", () => {
+  const adapter = createTransportAdapter({ contractVersion: 1, send: () => {} });
+  assert.throws(
+    () => adapter.sendObservation({ t_ms: 1, event: "mouth_motion", quality: "good", confidence: 0.6 }),
+    /sessionId\/seq|组帧/
+  );
+});
+
+test("transport v1：affect_state 一律不发（服务端未支持）", () => {
+  const sent = [];
+  const adapter = createTransportAdapter({ contractVersion: 1, sessionId: "S", seq: 0, send: (f) => sent.push(f) });
   assert.equal(adapter.sendObservation({ event: "affect_state" }), false);
-  assert.equal(sent.length, 1);
-
-  assert.equal(adapter.sendState(stateAt(), { sessionId: "S", seq: 1 }), false, "v1 不应发过程量");
-  assert.equal(sent.length, 1);
+  assert.equal(adapter.sendState(stateAt(), { sessionId: "S", seq: 1 }), false);
+  assert.equal(sent.length, 0);
 });
 
 test("transport v2：仅在服务端已支持时，才把过程量转成 affect_state 发出去", () => {
   const sent = [];
   const adapter = createTransportAdapter({
     contractVersion: 2,
-    // 服务端没升版时发 affect_state 会被 validate_message 拒绝并回 session.error，
-    // 所以必须显式声明"服务端已支持"，否则客户端应保持不发。
     serverSupportsAffectState: true,
+    sessionId: "S",
+    seq: 0,
     send: (frame) => sent.push(frame),
   });
   assert.equal(adapter.sendState(stateAt(), { sessionId: "S", seq: 7 }), true);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].event, "affect_state");
   assert.equal(sent[0].seq, 7);
+  assert.equal(sent[0].session_id, "S");
   assert.ok(sent[0].affect.source);
 });
 
 test("transport v2 但服务端未支持：不发 affect_state，也不误发到 sendObservation", () => {
   const sent = [];
-  const adapter = createTransportAdapter({ contractVersion: 2, send: (frame) => sent.push(frame) });
-  assert.equal(adapter.affectStateEnabled, false, "服务端未支持时不应启用");
-  assert.equal(adapter.sendState(stateAt(), { sessionId: "S", seq: 1 }), false);
+  const adapter = createTransportAdapter({ contractVersion: 2, sessionId: "S", seq: 0, send: (f) => sent.push(f) });
+  assert.equal(adapter.affectStateEnabled, false);
+  assert.equal(adapter.sendState(stateAt()), false);
   assert.equal(adapter.sendObservation({ event: "affect_state" }), false);
   assert.equal(sent.length, 0);
 });

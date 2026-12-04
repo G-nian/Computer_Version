@@ -105,30 +105,34 @@ const system = createVisionSystem(video, callbacks, {
 
 ### 2.2 契约插槽（陈尧武）
 
-契约：`{ send(frame), contractVersion }`
+契约：`{ send(frame), contractVersion, serverSupportsAffectState, sessionId, seq }`
+**适配器负责组帧**：调用方给裸 `observation`，适配器补 `v/type/session_id/seq` 并按契约裁剪后
+才调用 `send(frame)`；也可以直接把已组好的帧传进来（会先校验）。
 
 ```js
 import { createTransportAdapter } from "./api.js";
-import { attachVision } from "./attach.js";
+import { createSeqCounter } from "./emit.js";
 
 const transport = createTransportAdapter({
-  contractVersion: 1,               // 服务端升版后才改成 2
-  serverSupportsAffectState: false, // 服务端真的支持了才置 true，否则不发
-  send: (frame) => socket.send(JSON.stringify(frame)),
+  contractVersion: 1,                 // 服务端升版后才改成 2
+  serverSupportsAffectState: false,   // 服务端真的支持了才置 true，否则不发
+  sessionId,                          // 组帧必需
+  seq: createSeqCounter(0),           // 序号来源：数字 / 计数器 / 函数
+  send: (frame) => socket.send(JSON.stringify(frame)),  // 收到的一定是完整帧
 });
 
-// 组帧交给 attach：它补 v/type/session_id/seq，并按 contractVersion 裁剪字段
-const vision = attachVision({
-  video,
-  sessionId,
-  contractVersion: 1,               // 与 transport 保持一致
-  send: (frame) => transport.sendObservation(frame),
-  options: { get contractVersion() { return transport.contractVersion; } },
-});
-await vision.start();
+// 裸 observation 直接交给适配器即可（不需要自己拼 v/type/seq）
+onObservation: (obs) => transport.sendObservation(obs)
 
 // 12 Hz 过程量（仅 v2 且服务端已支持时才会真正发出）
-const off = system.subscribe((state) => transport.sendState(state, { sessionId, seq: seq.next() }));
+const off = system.subscribe((state) => transport.sendState(state));
+```
+
+如果页面已经有 `attachVision`（它自己会组帧），把 `send` 接到适配器也行——
+`sendObservation` 识别到完整帧后会**校验**而不是重复组帧：
+
+```js
+attachVision({ video, sessionId, contractVersion: 1, send: (frame) => transport.sendObservation(frame) });
 ```
 
 **v1 帧只带契约声明的字段**：`toVisionFrame(obs, ctx)` 默认 `contractVersion=1`，
@@ -137,13 +141,17 @@ const off = system.subscribe((state) => transport.sendState(state, { sessionId, 
 这些字段只在 `contractVersion>=2` 时写入（`vision/tests/emit-contract.test.mjs` 有断言：
 v1 帧 key 集合与 `contracts/events.v1.json` 的 `common + required + optional` **完全一致**）。
 
+**跨语言验证**：`vision/tools/make_transport_frames.mjs` 用真实适配器产出三类帧，
+`vision/tests/test_transport_frames.py` 把它们交给真实的 `validate_message` 与
+`app.transport.parse_frame`，断言不报错且字段不越界（而不是只断言"对象传进去了"）。
+
 行为差异（已实现并有测试）：
 
 | contractVersion | serverSupportsAffectState | 行为事件 | `affect_state` |
 | --- | --- | --- | --- |
-| 1（当前） | — | 原样发 | **客户端不发**（服务端会拒绝：枚举里没有它） |
-| 2 | false（默认） | 原样发 | **仍不发**（防误发导致每帧 `session.error`） |
-| 2 | true | 原样发 | 转成合法帧发出（需服务端已加枚举/字段） |
+| 1（当前） | — | 组帧后发出 | **客户端不发**（服务端会拒绝：枚举里没有它） |
+| 2 | false（默认） | 组帧后发出 | **仍不发**（防误发导致每帧 `session.error`） |
+| 2 | true | 组帧后发出 | 转成合法帧发出（需服务端已加枚举/字段） |
 
 ### 2.3 分析插槽（手势/姿态，未定归属）
 

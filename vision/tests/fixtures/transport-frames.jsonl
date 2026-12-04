@@ -1,0 +1,3 @@
+{"v":1,"type":"vision.event","session_id":"S-transport-check","seq":0,"t_ms":800,"event":"mouth_motion","confidence":0.72,"quality":"good"}
+{"v":1,"type":"vision.event","session_id":"S-transport-check","seq":1,"t_ms":1200,"event":"unavailable","confidence":0,"quality":"unavailable"}
+{"v":1,"type":"vision.event","session_id":"S-transport-check","seq":2,"t_ms":1600,"event":"model_result","confidence":0.81,"quality":"good","labels":[{"label_id":"happiness","score":0.81}],"model_version":"blendshape-au-v1"}

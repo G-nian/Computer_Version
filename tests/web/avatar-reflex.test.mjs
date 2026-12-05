@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildTrend } from "../../web/avatar-preview/affect-trend.mjs";
 import { audienceStatus, createReflex, mapAffectToExpression } from "../../web/avatar-preview/reflex.mjs";
+import { createTeacherTimeline } from "../../web/avatar-preview/teacher-timeline.mjs";
 
 test("trend captions never leak percentages or emotion words", () => {
   const samples = [
@@ -56,6 +57,59 @@ test("audience status contains no scores, jargon or emotion words", () => {
   const text = audienceStatus({ state: "waiting", expression: "concern", scene: "quiet" });
   assert.equal(text, "留白一会儿");
   assert.doesNotMatch(text, /[%％]|置信度|效价|唤醒度|高兴|悲伤/);
+});
+
+test("vision objects trigger a facial reaction at start and a confirmed nod at end", () => {
+  const reflex = createReflex();
+  const observe = (t_ms, item) => reflex.observe({ t_ms, quality: "good", events: [item] }, t_ms);
+  const smile = { kind: "smile_onset", state: "start", start_ms: 900 };
+
+  assert.deepEqual(observe(1050, smile)?.actions, ["expression"]);
+  assert.equal(reflex.pose(1050).expression, "relief");
+  assert.equal(observe(1400, { ...smile, state: "end", end_ms: 1400 }), null);
+  assert.equal(reflex.pose(2250).expression, null);
+
+  const nod = { kind: "nod", state: "end", start_ms: 2300, end_ms: 2550, duration_ms: 250 };
+  assert.deepEqual(observe(2550, nod)?.actions, ["nod"]);
+  assert.equal(reflex.pose(2550).nod, true);
+  assert.equal(observe(3000, nod), null);
+  assert.deepEqual(observe(3100, { type: "brow_flash", t_ms: 3100 })?.actions, ["expression"]);
+  assert.equal(reflex.pose(3100).expression, "attentive");
+});
+
+test("teacher evidence lists real object events and earlier event formats", (t) => {
+  const makeElement = () => ({
+    children: [],
+    dataset: {},
+    append(...children) { this.children.push(...children); },
+  });
+  const elements = new Map();
+  const previousDocument = globalThis.document;
+  t.after(() => { globalThis.document = previousDocument; });
+  globalThis.document = {
+    createElement: makeElement,
+    querySelector(id) {
+      if (!elements.has(id)) elements.set(id, makeElement());
+      return elements.get(id);
+    },
+  };
+  const timeline = createTeacherTimeline({ state: { preparing: "准备回应" } });
+  timeline.observation({
+    quality: "good",
+    events: [
+      { kind: "smile_onset", state: "start", start_ms: 900 },
+      { kind: "nod", state: "end", start_ms: 780, end_ms: 1000 },
+      { type: "lip_press" },
+      "blink",
+    ],
+  });
+  timeline.event("收", { type: "turn.state", turn_id: "R1", state: "preparing", reason: "final_input" }, "handle");
+  const [row] = elements.get("#turn-evidence").children;
+  const [details] = row.children;
+  const [, fields] = details.children;
+  const [term, value] = fields.children;
+  assert.equal(term.textContent, "可见动作");
+  assert.equal(value.textContent, "微笑开始、点头、抿唇、眨眼（浏览器同期观察）");
 });
 
 test("local mouth pause nods once and an unavailable frame breaks the transition", () => {

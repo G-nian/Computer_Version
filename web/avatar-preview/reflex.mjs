@@ -72,10 +72,12 @@ export function createReflex({ now = () => performance.now(), onLatency = () => 
   }
 
   function handleEvent(item, at, actions, source) {
-    const type = typeof item === "string" ? item : item?.type;
+    const kind = typeof item === "string" ? item : item?.kind ?? item?.type;
     const detail = typeof item === "object" && item ? item : {};
-    const eventTime = finite(detail.t_ms) ? detail.t_ms : source;
-    switch (type) {
+    // Facial events announce a start and an end. The gesture tracker reports nods only at completion.
+    if (detail.state === "end" && kind !== "nod") return;
+    const eventTime = [detail.start_ms, detail.t_ms, source].find(finite);
+    switch (kind) {
       case "blink":
         if (triggerBlink(at, detail.dur_ms ?? 145, eventTime)) actions.push("blink");
         break;

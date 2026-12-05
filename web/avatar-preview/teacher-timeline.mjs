@@ -173,7 +173,7 @@ export function createTeacherTimeline(labels) {
         return;
       }
       const events = (Array.isArray(entry.events) ? entry.events : [])
-        .map((event) => typeof event === "string" ? event : event?.type).filter(Boolean);
+        .map((event) => typeof event === "string" ? event : event?.kind ?? event?.type).filter(Boolean);
       if (["mouth_motion", "mouth_pause", "head_turn", "brow_flash", "smile_onset",
         "lip_press", "gaze_aversion", "nod", "blink"].includes(entry.event)) events.push(entry.event);
       if (events.length) recentVision = { at: performance.now(), text: [...new Set(events)].map(visionEventName).join("、") };

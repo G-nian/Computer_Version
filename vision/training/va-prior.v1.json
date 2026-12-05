@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "kind": "va-prototype-prior",
+  "version": "va-prior-2026-12-05",
+  "status": "uncalibrated_design_prior",
+  "claim": "Ordering prior for research integration only. Not a trained classifier; no accuracy, calibration or cross-subject validity is claimed.",
+  "scale": {
+    "valence": [-1, 1],
+    "arousal": [-1, 1],
+    "valence_note": "-1 unpleasant, +1 pleasant",
+    "arousal_note": "-1 calm, +1 activated"
+  },
+  "sigma": {
+    "valence": 0.35,
+    "arousal": 0.35
+  },
+  "class_prior": "uniform",
+  "provenance": "Hand-set approximate circumplex coordinates, informed by public affective-science descriptions (Russell 1980 circumplex; AffectNet valence/arousal statistics; CAGE affect-guided expression inference, CVPRW 2024). Numbers are engineering defaults, not fitted values and not measured on this project's data.",
+  "intended_use": [
+    "Order candidates so a human can review them",
+    "Give the runtime an explicitly untrained fallback while real VA annotations are absent",
+    "Make VA-only ambiguity measurable before collecting data"
+  ],
+  "forbidden_use": [
+    "Reporting accuracy, F1 or calibration from this prior",
+    "Replacing trained expression classification",
+    "Deriving VA targets from expression labels (the schema forbids it)"
+  ],
+  "classes": [
+    {
+      "label_id": "neutral",
+      "valence": 0.0,
+      "arousal": -0.1,
+      "sigma_scale": 0.5,
+      "evidence": "Resting face sits near the circumplex origin with low activation."
+    },
+    {
+      "label_id": "happiness",
+      "valence": 0.7,
+      "arousal": 0.35,
+      "sigma_scale": 1.0,
+      "evidence": "Positive valence with moderate activation; overlaps amusement and engagement."
+    },
+    {
+      "label_id": "surprise",
+      "valence": 0.1,
+      "arousal": 0.7,
+      "sigma_scale": 1.0,
+      "evidence": "Orienting response: slightly positive to neutral valence, high activation."
+    },
+    {
+      "label_id": "sadness",
+      "valence": -0.6,
+      "arousal": -0.35,
+      "sigma_scale": 1.0,
+      "evidence": "Negative valence with low activation, separable from the tension cluster on arousal."
+    },
+    {
+      "label_id": "anger",
+      "valence": -0.55,
+      "arousal": 0.7,
+      "sigma_scale": 1.0,
+      "evidence": "Negative valence, high activation; sits inside the tension cluster."
+    },
+    {
+      "label_id": "disgust",
+      "valence": -0.75,
+      "arousal": 0.25,
+      "sigma_scale": 1.0,
+      "evidence": "Most negative prototype with lower activation than anger or fear."
+    },
+    {
+      "label_id": "fear",
+      "valence": -0.5,
+      "arousal": 0.85,
+      "sigma_scale": 1.0,
+      "evidence": "Negative valence, highest activation; merges with anger under VA only."
+    },
+    {
+      "label_id": "contempt",
+      "valence": -0.55,
+      "arousal": 0.0,
+      "sigma_scale": 1.0,
+      "evidence": "Negative valence at low activation; close to disgust and neutral on the arousal axis."
+    },
+    {
+      "label_id": "amusement",
+      "valence": 0.65,
+      "arousal": 0.55,
+      "sigma_scale": 0.9,
+      "evidence": "Positive valence, higher activation than plain happiness; historically the hardest pair to separate."
+    },
+    {
+      "label_id": "confusion",
+      "valence": -0.2,
+      "arousal": 0.4,
+      "sigma_scale": 1.0,
+      "evidence": "Orienting state with mild negative valence and moderate activation."
+    },
+    {
+      "label_id": "engagement",
+      "valence": 0.35,
+      "arousal": 0.45,
+      "sigma_scale": 1.0,
+      "evidence": "Involvement, not a basic emotion: mild positive valence, moderate activation."
+    },
+    {
+      "label_id": "frustration",
+      "valence": -0.45,
+      "arousal": 0.6,
+      "sigma_scale": 1.0,
+      "evidence": "Goal blockage: negative valence, activation just below anger and fear."
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+<!doctype html><html><meta charset="utf-8"><title>Offline feature extraction</title><body><video id="video" muted playsinline preload="auto"></video><pre id="status">Loading feature extractor</pre><script type="module">
+import {featureFrame} from '../collector/core.mjs';
+const schema=await(await fetch('../features.v2.json')).json();
+const vision=await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22-rc.20250304/vision_bundle.mjs');
+const fileset=await vision.FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22-rc.20250304/wasm');
+const video=document.querySelector('video');
+const probe=document.createElement('canvas');probe.width=32;probe.height=32;const context=probe.getContext('2d',{willReadFrequently:true});
+window.extractClip=async function(url){
+  video.src=url;
+  await new Promise((resolve,reject)=>{video.onloadeddata=resolve;video.onerror=()=>reject(new Error('Video decode failed: '+url));video.load();});
+  if(!Number.isFinite(video.duration)||video.duration<=0||video.duration>60)throw new Error('Invalid clip duration');
+  // New landmarker per recording prevents tracker/timestamp state crossing actor/clip boundaries.
+  const landmarker=await vision.FaceLandmarker.createFromOptions(fileset,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',delegate:'CPU'},runningMode:'VIDEO',numFaces:1,outputFaceBlendshapes:true,minFaceDetectionConfidence:.5,minFacePresenceConfidence:.5,minTrackingConfidence:.5});
+  const frames=[];let inferenceMs=0;
+  try{
+    for(let index=0;index/12<video.duration-.025;index++){
+      const time=index/12+.001;
+      await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('Video seek timeout')),10000);video.onseeked=()=>{clearTimeout(timer);resolve();};video.currentTime=time;});
+      const begin=performance.now();const result=landmarker.detectForVideo(video,index*1000/12);inferenceMs+=performance.now()-begin;
+      context.drawImage(video,0,0,32,32);const pixels=context.getImageData(0,0,32,32).data;let brightness=0;
+      for(let i=0;i<pixels.length;i+=4)brightness+=.2126*pixels[i]+.7152*pixels[i+1]+.0722*pixels[i+2];brightness/=1024;
+      const f=featureFrame({t_ms:index*1000/12,landmarks:result.faceLandmarks?.[0]??null,blendshapes:result.faceBlendshapes,brightness},schema.blendshape_names);
+      frames.push(f);
+    }
+    return {frames,duration_ms:video.duration*1000,width:video.videoWidth,height:video.videoHeight,inference_ms:inferenceMs,feature_version:schema.feature_version};
+  }finally{landmarker.close();video.removeAttribute('src');video.load();}
+};
+document.querySelector('#status').textContent='ready';window.extractorReady=true;
+</script></body></html>

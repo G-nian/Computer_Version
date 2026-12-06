@@ -6,8 +6,7 @@
 本文档回答两件事：
 
 1. **别人怎么接进这个系统**（页面/其他模块消费视觉结果）；
-2. **系统怎么接别人的交付物**（模型、契约、手势分析），以及对方完成后**需要改哪些地方**、
-   前置条件是什么（有些不是「改一行」，而是「服务端先升版」）。
+2. **系统怎么接别人的交付物**（模型、契约、手势分析），包括版本协商和各模块的接入条件。
 
 ---
 
@@ -117,9 +116,11 @@ const system = createVisionSystem(video, callbacks, {
 import { createTransportAdapter } from "./api.js";
 import { createSeqCounter } from "./emit.js";
 
+const serverSupportsAffectState = bootstrap.features.vision_revision >= 2;
+const contractVersion = serverSupportsAffectState ? 2 : 1;
 const transport = createTransportAdapter({
-  contractVersion: 1,                 // 服务端升版后才改成 2
-  serverSupportsAffectState: false,   // 服务端真的支持了才置 true，否则不发
+  contractVersion,
+  serverSupportsAffectState,
   sessionId,                          // 组帧必需
   seq: createSeqCounter(0),           // 序号来源：数字 / 计数器 / 函数
   send: (frame) => socket.send(JSON.stringify(frame)),  // 收到的一定是完整帧
@@ -136,26 +137,26 @@ const off = system.subscribe((state) => transport.sendState(state));
 `sendObservation` 识别到完整帧后会**校验**而不是重复组帧：
 
 ```js
-attachVision({ video, sessionId, contractVersion: 1, send: (frame) => transport.sendObservation(frame) });
+attachVision({ video, sessionId, contractVersion, send: (frame) => transport.sendObservation(frame) });
 ```
 
-**v1 帧只带契约声明的字段**：`toVisionFrame(obs, ctx)` 默认 `contractVersion=1`，
+**v1 帧只带旧字段**：`toVisionFrame(obs, ctx)` 默认 `contractVersion=1`，
 会裁掉 `regions/asym/intensity/affect/events/blink/gaze/head/emission_status/label_version`
 以及生命周期字段（`phase/start_ms/peak_ms/peak_value/end_ms/duration_ms`）。
 这些字段只在 `contractVersion>=2` 时写入（`vision/tests/emit-contract.test.mjs` 有断言：
-v1 帧 key 集合与 `contracts/events.v1.json` 的 `common + required + optional` **完全一致**）。
+v1 帧字段集合是 `contracts/events.v1.json` 中的 `common + required + optional` 排除 `EXTENDED_KEYS`）。
 
-**跨语言验证**：`vision/tools/make_transport_frames.mjs` 用真实适配器产出三类帧，
-`vision/tests/test_transport_frames.py` 把它们交给真实的 `validate_message` 与
-`app.transport.parse_frame`，断言不报错且字段不越界（而不是只断言"对象传进去了"）。
+**跨语言验证**：`make_transport_frames.mjs` 生成旧帧，`make_v2_frames.mjs` 生成扩展帧。
+`test_transport_frames.py` 与 `test_contract_v2_gate.py` 将帧交给 `validate_message` 和
+`app.transport.parse_frame`，验证旧帧、`affect_state` 及显式声明 `unknown` 的空标签帧均可通过。
 
 行为差异（已实现并有测试）：
 
 | contractVersion | serverSupportsAffectState | 行为事件 | `affect_state` |
 | --- | --- | --- | --- |
-| 1（当前） | — | 组帧后发出 | **客户端不发**（服务端会拒绝：枚举里没有它） |
-| 2 | false（默认） | 组帧后发出 | **仍不发**（防误发导致每帧 `session.error`） |
-| 2 | true | 组帧后发出 | 转成合法帧发出（需服务端已加枚举/字段） |
+| 1 | — | 按旧字段组帧 | 关闭 |
+| 2 | false（默认） | 按扩展字段组帧 | 关闭 |
+| 2 | true | 按扩展字段组帧 | 构造扩展帧并发送 |
 
 ### 2.3 分析插槽（手势/姿态，未定归属）
 
@@ -178,19 +179,19 @@ const gesture = createAnalysisProvider({
 
 ## 三、就绪条件表
 
-| 交付物 | 提供方 | 我们这边状态 | 对方完成后要改 |
+| 交付物 | 提供方 | 我们这边状态 | 页面接入方式或剩余动作 |
 | --- | --- | --- | --- |
 | 真实表情/扩类权重 | 郭子毅 | 预处理、权重包校验、可注入接口、体检页全就绪 | 构造 `createOnnxClassifier(...)`，通过 `emotionClassifier` 传入（并置 `useWorker:false`） |
-| 契约 v2（`affect_state` + 新字段） | 陈尧武 | 客户端就绪：帧构造/校验/适配器 + **跨语言拒绝验证**；服务端未启用 | 服务端先加枚举与字段，再同时打开 `contractVersion: 2` + `serverSupportsAffectState: true` |
+| 视觉契约第 2 版（`affect_state` 和过程量） | 陈尧武 | PR #23 已实现服务端校验与浏览器上报，跨语言验收通过 | bootstrap 声明 `features.vision_revision: 2` 后，客户端启用视觉扩展。适配器调用方设置 `contractVersion: 2` 和 `serverSupportsAffectState: true` |
 | 手势/姿态模型或规则 | 待定 | 调度器 + 分析插槽 + 测试就绪 | 实现 `run()` 并注册 |
 | 10 分钟录像 | 王杰本人 | 回放台 + 页面一键报告就绪 | 录一段放进 `vision/recordings/` |
 
 ## 四、版本与兼容
 
 - `VISION_API_VERSION` 在插槽语义变化时 +1；
-- 契约版本独立于接口版本：接口 v1 支持 `contractVersion` 1 与 2，但 **2 必须有服务端配合**
-  （`affect_state` 不在 v1 枚举里，发了会被 `validate_message` 判非法并回 `session.error`）；
-- 跨语言证据：`vision/tests/test_contract_v2_gate.py`（v2 帧必被拒绝；合法事件的多余字段才被忽略）；
+- `VISION_API_VERSION`、WebSocket 公共帧的 `v: 1` 和视觉契约版本各自独立。客户端通过 bootstrap
+  的 `features.vision_revision` 选择视觉契约版本；
+- `vision/tests/test_contract_v2_gate.py` 覆盖扩展帧的接受条件以及缺字段、越界和非法空标签的拒绝条件；
 - 所有插槽都会在**构造时校验**（缺字段直接抛错），避免"接上了但静默不生效"。
 
 ## 五、权重包就绪体检（郭子毅交付当天用它验收）

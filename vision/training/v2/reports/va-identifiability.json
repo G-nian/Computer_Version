@@ -1,0 +1,780 @@
+{
+  "generated": "python -m vision.training.v2.va_map {identifiability|roundtrip|recovery}",
+  "status": "prior_internal_analysis",
+  "claim": "All numbers below come from the declared, hand-set VA prior and its own Gaussian noise model. No face video, no annotation and no trained weight is involved. They bound what VA-only inference can do; they are not recognition accuracy.",
+  "prior": {
+    "version": "va-prior-2026-12-05",
+    "status": "uncalibrated_design_prior",
+    "sigma": {
+      "valence": 0.35,
+      "arousal": 0.35
+    }
+  },
+  "classes_12": {
+    "status": "prior_internal_analysis",
+    "prior_version": "va-prior-2026-12-05",
+    "method": "Bhattacharyya overlap of the declared Gaussian prototypes with geometric-mean sigma; confusable_with lists direct overlaps only; regions use single-link closure at each threshold",
+    "threshold": 0.8,
+    "classes": 12,
+    "confusable_with": {
+      "happiness": [
+        "amusement",
+        "engagement"
+      ],
+      "surprise": [
+        "confusion",
+        "engagement"
+      ],
+      "sadness": [
+        "contempt"
+      ],
+      "anger": [
+        "fear",
+        "confusion",
+        "frustration"
+      ],
+      "disgust": [
+        "contempt",
+        "frustration"
+      ],
+      "fear": [
+        "anger",
+        "frustration"
+      ],
+      "contempt": [
+        "sadness",
+        "disgust"
+      ],
+      "amusement": [
+        "happiness",
+        "engagement"
+      ],
+      "confusion": [
+        "surprise",
+        "anger",
+        "frustration"
+      ],
+      "engagement": [
+        "happiness",
+        "surprise",
+        "amusement"
+      ],
+      "frustration": [
+        "anger",
+        "disgust",
+        "fear",
+        "confusion"
+      ]
+    },
+    "direct_pairs": [
+      {
+        "a": "anger",
+        "b": "frustration",
+        "overlap": 0.9797986738537043
+      },
+      {
+        "a": "anger",
+        "b": "fear",
+        "overlap": 0.9748124318493595
+      },
+      {
+        "a": "happiness",
+        "b": "amusement",
+        "overlap": 0.9529565768627737
+      },
+      {
+        "a": "fear",
+        "b": "frustration",
+        "overlap": 0.935825238808114
+      },
+      {
+        "a": "disgust",
+        "b": "contempt",
+        "overlap": 0.9006920769892395
+      },
+      {
+        "a": "confusion",
+        "b": "frustration",
+        "overlap": 0.9006920769892395
+      },
+      {
+        "a": "amusement",
+        "b": "engagement",
+        "overlap": 0.8928125015622331
+      },
+      {
+        "a": "surprise",
+        "b": "engagement",
+        "overlap": 0.8802485040505603
+      },
+      {
+        "a": "sadness",
+        "b": "contempt",
+        "overlap": 0.8802485040505603
+      },
+      {
+        "a": "happiness",
+        "b": "engagement",
+        "overlap": 0.8735376205118981
+      },
+      {
+        "a": "surprise",
+        "b": "confusion",
+        "overlap": 0.8322075006903012
+      },
+      {
+        "a": "anger",
+        "b": "confusion",
+        "overlap": 0.8050613971713606
+      },
+      {
+        "a": "disgust",
+        "b": "frustration",
+        "overlap": 0.8050613971713606
+      }
+    ],
+    "pairs": [
+      {
+        "a": "anger",
+        "b": "frustration",
+        "overlap": 0.9797986738537043
+      },
+      {
+        "a": "anger",
+        "b": "fear",
+        "overlap": 0.9748124318493595
+      },
+      {
+        "a": "happiness",
+        "b": "amusement",
+        "overlap": 0.9529565768627737
+      },
+      {
+        "a": "fear",
+        "b": "frustration",
+        "overlap": 0.935825238808114
+      },
+      {
+        "a": "disgust",
+        "b": "contempt",
+        "overlap": 0.9006920769892395
+      },
+      {
+        "a": "confusion",
+        "b": "frustration",
+        "overlap": 0.9006920769892395
+      },
+      {
+        "a": "amusement",
+        "b": "engagement",
+        "overlap": 0.8928125015622331
+      },
+      {
+        "a": "surprise",
+        "b": "engagement",
+        "overlap": 0.8802485040505603
+      },
+      {
+        "a": "sadness",
+        "b": "contempt",
+        "overlap": 0.8802485040505603
+      },
+      {
+        "a": "happiness",
+        "b": "engagement",
+        "overlap": 0.8735376205118981
+      },
+      {
+        "a": "surprise",
+        "b": "confusion",
+        "overlap": 0.8322075006903012
+      },
+      {
+        "a": "anger",
+        "b": "confusion",
+        "overlap": 0.8050613971713606
+      },
+      {
+        "a": "disgust",
+        "b": "frustration",
+        "overlap": 0.8050613971713606
+      },
+      {
+        "a": "anger",
+        "b": "disgust",
+        "overlap": 0.7807900560220609
+      },
+      {
+        "a": "contempt",
+        "b": "confusion",
+        "overlap": 0.7495627022827713
+      },
+      {
+        "a": "fear",
+        "b": "confusion",
+        "overlap": 0.741952994349229
+      },
+      {
+        "a": "confusion",
+        "b": "engagement",
+        "overlap": 0.7325494075422933
+      },
+      {
+        "a": "surprise",
+        "b": "frustration",
+        "overlap": 0.7269645599251595
+      },
+      {
+        "a": "disgust",
+        "b": "confusion",
+        "overlap": 0.7177509380422558
+      },
+      {
+        "a": "surprise",
+        "b": "amusement",
+        "overlap": 0.6917845431853027
+      },
+      {
+        "a": "contempt",
+        "b": "frustration",
+        "overlap": 0.685538224252009
+      },
+      {
+        "a": "surprise",
+        "b": "fear",
+        "overlap": 0.6768496439102306
+      },
+      {
+        "a": "sadness",
+        "b": "disgust",
+        "overlap": 0.6768496439102306
+      },
+      {
+        "a": "surprise",
+        "b": "anger",
+        "overlap": 0.6497793410859595
+      },
+      {
+        "a": "disgust",
+        "b": "fear",
+        "overlap": 0.6497793410859595
+      },
+      {
+        "a": "happiness",
+        "b": "surprise",
+        "overlap": 0.6111902834361934
+      },
+      {
+        "a": "anger",
+        "b": "contempt",
+        "overlap": 0.6065306597126334
+      },
+      {
+        "a": "neutral",
+        "b": "confusion",
+        "overlap": 0.5533100670443569
+      },
+      {
+        "a": "neutral",
+        "b": "contempt",
+        "overlap": 0.5284774713871809
+      },
+      {
+        "a": "engagement",
+        "b": "frustration",
+        "overlap": 0.5086371382246313
+      }
+    ],
+    "regions_vs_threshold": [
+      {
+        "threshold": 0.9,
+        "regions": 7,
+        "largest": 4
+      },
+      {
+        "threshold": 0.8,
+        "regions": 2,
+        "largest": 11
+      },
+      {
+        "threshold": 0.7,
+        "regions": 2,
+        "largest": 11
+      },
+      {
+        "threshold": 0.6,
+        "regions": 2,
+        "largest": 11
+      },
+      {
+        "threshold": 0.5,
+        "regions": 1,
+        "largest": 12
+      }
+    ],
+    "regions": [
+      {
+        "group": "g1",
+        "members": [
+          "happiness",
+          "surprise",
+          "sadness",
+          "anger",
+          "disgust",
+          "fear",
+          "contempt",
+          "amusement",
+          "confusion",
+          "engagement",
+          "frustration"
+        ]
+      },
+      {
+        "group": "g2",
+        "members": [
+          "neutral"
+        ]
+      }
+    ],
+    "summary": {
+      "classes": 12,
+      "direct_collapsed_pairs": 13,
+      "regions_at_threshold": 2,
+      "note": "Direct pairs above threshold are not separable by VA alone; regions_vs_threshold shows how the count collapses as the cutoff loosens"
+    }
+  },
+  "roundtrip_six": {
+    "status": "prior_roundtrip_synthetic",
+    "prior_version": "va-prior-2026-12-05",
+    "method": "Prototype VA is mapped back through the same prior; this measures prior self-consistency, not recognition",
+    "labels": [
+      "neutral",
+      "happiness",
+      "sadness",
+      "anger",
+      "disgust",
+      "fear"
+    ],
+    "per_class": [
+      {
+        "label_id": "neutral",
+        "prototype_probability": 0.7636558388945809,
+        "top1": "neutral",
+        "recovered": true,
+        "confused_with": []
+      },
+      {
+        "label_id": "happiness",
+        "prototype_probability": 0.36210736271358873,
+        "top1": "happiness",
+        "recovered": true,
+        "confused_with": [
+          "amusement",
+          "engagement"
+        ]
+      },
+      {
+        "label_id": "sadness",
+        "prototype_probability": 0.5244422806051469,
+        "top1": "sadness",
+        "recovered": true,
+        "confused_with": [
+          "contempt"
+        ]
+      },
+      {
+        "label_id": "anger",
+        "prototype_probability": 0.25181754899810765,
+        "top1": "anger",
+        "recovered": true,
+        "confused_with": [
+          "frustration",
+          "fear"
+        ]
+      },
+      {
+        "label_id": "disgust",
+        "prototype_probability": 0.31921728637498753,
+        "top1": "disgust",
+        "recovered": true,
+        "confused_with": [
+          "contempt"
+        ]
+      },
+      {
+        "label_id": "fear",
+        "prototype_probability": 0.29027743366933684,
+        "top1": "fear",
+        "recovered": true,
+        "confused_with": [
+          "anger",
+          "frustration"
+        ]
+      }
+    ],
+    "summary": {
+      "n": 6,
+      "recovered": 6,
+      "mean_prototype_probability": 0.41858629187595814,
+      "note": "A class that fails roundtrip cannot be recovered from VA alone"
+    }
+  },
+  "recovery_six": {
+    "0.1": {
+      "status": "prior_internal_simulation",
+      "prior_version": "va-prior-2026-12-05",
+      "method": "Gaussian VA noise around declared prototypes, mapped back through the same prior; no face, video or annotation data is involved",
+      "caveat": "A recovery rate below 1 means the class is not identifiable from VA alone at this noise level",
+      "noise": 0.1,
+      "labels": [
+        "neutral",
+        "happiness",
+        "sadness",
+        "anger",
+        "disgust",
+        "fear"
+      ],
+      "per_class": [
+        {
+          "label_id": "neutral",
+          "draws": 4000,
+          "noise": 0.1,
+          "recovery_rate": 0.996,
+          "labelled_as": [
+            {
+              "label_id": "confusion",
+              "share": 0.0015
+            },
+            {
+              "label_id": "engagement",
+              "share": 0.00125
+            }
+          ]
+        },
+        {
+          "label_id": "happiness",
+          "draws": 4000,
+          "noise": 0.1,
+          "recovery_rate": 0.51825,
+          "labelled_as": [
+            {
+              "label_id": "amusement",
+              "share": 0.46825
+            },
+            {
+              "label_id": "engagement",
+              "share": 0.0135
+            }
+          ]
+        },
+        {
+          "label_id": "sadness",
+          "draws": 4000,
+          "noise": 0.1,
+          "recovery_rate": 0.957,
+          "labelled_as": [
+            {
+              "label_id": "contempt",
+              "share": 0.043
+            }
+          ]
+        },
+        {
+          "label_id": "anger",
+          "draws": 4000,
+          "noise": 0.1,
+          "recovery_rate": 0.56125,
+          "labelled_as": [
+            {
+              "label_id": "frustration",
+              "share": 0.22525
+            },
+            {
+              "label_id": "fear",
+              "share": 0.209
+            }
+          ]
+        },
+        {
+          "label_id": "disgust",
+          "draws": 4000,
+          "noise": 0.1,
+          "recovery_rate": 0.93425,
+          "labelled_as": [
+            {
+              "label_id": "contempt",
+              "share": 0.052
+            },
+            {
+              "label_id": "frustration",
+              "share": 0.00925
+            }
+          ]
+        },
+        {
+          "label_id": "fear",
+          "draws": 4000,
+          "noise": 0.1,
+          "recovery_rate": 0.775,
+          "labelled_as": [
+            {
+              "label_id": "anger",
+              "share": 0.17375
+            },
+            {
+              "label_id": "frustration",
+              "share": 0.0505
+            }
+          ]
+        }
+      ],
+      "summary": {
+        "n": 6,
+        "mean_recovery_rate": 0.7902916666666666,
+        "best": "neutral",
+        "worst": "happiness",
+        "threshold_used": null
+      }
+    },
+    "0.2": {
+      "status": "prior_internal_simulation",
+      "prior_version": "va-prior-2026-12-05",
+      "method": "Gaussian VA noise around declared prototypes, mapped back through the same prior; no face, video or annotation data is involved",
+      "caveat": "A recovery rate below 1 means the class is not identifiable from VA alone at this noise level",
+      "noise": 0.2,
+      "labels": [
+        "neutral",
+        "happiness",
+        "sadness",
+        "anger",
+        "disgust",
+        "fear"
+      ],
+      "per_class": [
+        {
+          "label_id": "neutral",
+          "draws": 4000,
+          "noise": 0.2,
+          "recovery_rate": 0.795,
+          "labelled_as": [
+            {
+              "label_id": "confusion",
+              "share": 0.05025
+            },
+            {
+              "label_id": "sadness",
+              "share": 0.0435
+            }
+          ]
+        },
+        {
+          "label_id": "happiness",
+          "draws": 4000,
+          "noise": 0.2,
+          "recovery_rate": 0.481,
+          "labelled_as": [
+            {
+              "label_id": "amusement",
+              "share": 0.408
+            },
+            {
+              "label_id": "engagement",
+              "share": 0.0975
+            }
+          ]
+        },
+        {
+          "label_id": "sadness",
+          "draws": 4000,
+          "noise": 0.2,
+          "recovery_rate": 0.788,
+          "labelled_as": [
+            {
+              "label_id": "contempt",
+              "share": 0.1535
+            },
+            {
+              "label_id": "neutral",
+              "share": 0.037
+            }
+          ]
+        },
+        {
+          "label_id": "anger",
+          "draws": 4000,
+          "noise": 0.2,
+          "recovery_rate": 0.3105,
+          "labelled_as": [
+            {
+              "label_id": "fear",
+              "share": 0.31125
+            },
+            {
+              "label_id": "frustration",
+              "share": 0.2155
+            }
+          ]
+        },
+        {
+          "label_id": "disgust",
+          "draws": 4000,
+          "noise": 0.2,
+          "recovery_rate": 0.664,
+          "labelled_as": [
+            {
+              "label_id": "contempt",
+              "share": 0.16725
+            },
+            {
+              "label_id": "frustration",
+              "share": 0.05575
+            }
+          ]
+        },
+        {
+          "label_id": "fear",
+          "draws": 4000,
+          "noise": 0.2,
+          "recovery_rate": 0.5905,
+          "labelled_as": [
+            {
+              "label_id": "anger",
+              "share": 0.2005
+            },
+            {
+              "label_id": "frustration",
+              "share": 0.124
+            }
+          ]
+        }
+      ],
+      "summary": {
+        "n": 6,
+        "mean_recovery_rate": 0.6048333333333334,
+        "best": "neutral",
+        "worst": "anger",
+        "threshold_used": null
+      }
+    },
+    "0.3": {
+      "status": "prior_internal_simulation",
+      "prior_version": "va-prior-2026-12-05",
+      "method": "Gaussian VA noise around declared prototypes, mapped back through the same prior; no face, video or annotation data is involved",
+      "caveat": "A recovery rate below 1 means the class is not identifiable from VA alone at this noise level",
+      "noise": 0.3,
+      "labels": [
+        "neutral",
+        "happiness",
+        "sadness",
+        "anger",
+        "disgust",
+        "fear"
+      ],
+      "per_class": [
+        {
+          "label_id": "neutral",
+          "draws": 4000,
+          "noise": 0.3,
+          "recovery_rate": 0.51975,
+          "labelled_as": [
+            {
+              "label_id": "sadness",
+              "share": 0.13
+            },
+            {
+              "label_id": "confusion",
+              "share": 0.08325
+            }
+          ]
+        },
+        {
+          "label_id": "happiness",
+          "draws": 4000,
+          "noise": 0.3,
+          "recovery_rate": 0.434,
+          "labelled_as": [
+            {
+              "label_id": "amusement",
+              "share": 0.36925
+            },
+            {
+              "label_id": "engagement",
+              "share": 0.12625
+            }
+          ]
+        },
+        {
+          "label_id": "sadness",
+          "draws": 4000,
+          "noise": 0.3,
+          "recovery_rate": 0.67525,
+          "labelled_as": [
+            {
+              "label_id": "contempt",
+              "share": 0.1495
+            },
+            {
+              "label_id": "neutral",
+              "share": 0.0835
+            }
+          ]
+        },
+        {
+          "label_id": "anger",
+          "draws": 4000,
+          "noise": 0.3,
+          "recovery_rate": 0.20425,
+          "labelled_as": [
+            {
+              "label_id": "fear",
+              "share": 0.32475
+            },
+            {
+              "label_id": "disgust",
+              "share": 0.1395
+            }
+          ]
+        },
+        {
+          "label_id": "disgust",
+          "draws": 4000,
+          "noise": 0.3,
+          "recovery_rate": 0.47925,
+          "labelled_as": [
+            {
+              "label_id": "contempt",
+              "share": 0.155
+            },
+            {
+              "label_id": "anger",
+              "share": 0.1005
+            }
+          ]
+        },
+        {
+          "label_id": "fear",
+          "draws": 4000,
+          "noise": 0.3,
+          "recovery_rate": 0.48175,
+          "labelled_as": [
+            {
+              "label_id": "anger",
+              "share": 0.16875
+            },
+            {
+              "label_id": "surprise",
+              "share": 0.11875
+            }
+          ]
+        }
+      ],
+      "summary": {
+        "n": 6,
+        "mean_recovery_rate": 0.46570833333333334,
+        "best": "sadness",
+        "worst": "anger",
+        "threshold_used": null
+      }
+    }
+  }
+}

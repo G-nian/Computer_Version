@@ -184,7 +184,7 @@ cd ..
 
 - 10–15 FPS 可调的逐帧观察，亮度取样与画面质量三级（good / low / unavailable）。
 - 三条事件：`mouth_motion`（滞回 + 冷却，不刷屏）、`head_turn`（跨越阈值才发）、`unavailable`（宽限后只发一次，脸回来后重新计）。
-- `model_result` 通道：`pushModelResult()` 强制 `model_version` + 非空 `labels`，与 `contracts/events.v1.json` 对齐。
+- `model_result` 通道：运行时的 `pushModelResult()` 只推送有候选的分类。新版服务端也接受显式标记为 `unknown` 的空标签帧。
 - **Web Worker 推理**：`worker.classic.js` 是 classic worker（MediaPipe 用 `importScripts` 载 wasm，module worker 走不通），
   由 `node vision/tools/build_worker.mjs` 从 `signals.js` + `pipeline.js` + `worker.classic.body.js` 生成。
   改了这三个源文件后要重新生成；起不来会自动回退主线程。
@@ -216,33 +216,24 @@ cd ..
 
 ## 过程量字段（FR1 / FR2）
 
-emotion.js 已拆成三个纯逻辑模块（emotion/features.js、ffect.js、events.js），
-薄壳保持不变，createEmotionTracker 的返回值多了这些字段：
+`runtime/emotion.js` 通过 `createEmotionTracker` 输出以下过程量。
 
 | 字段 | 含义 | 来源 |
 | --- | --- | --- |
-| 
-egions | 眉 / 眼 / 口鼻 / 下颌的均值与峰值 | 52 维 blendshape 聚合 |
-| sym | 眉 / 嘴 / 脸颊的左右差 |L−R| | 成对动作单元 |
-| intensity | 相对个人基线的 0–1 强度（用区域峰值，避免被 5 个点稀释） | features.js |
-| ffect | alence(-1..1) / arousal(0..1) / confidence / source / evidence / consistency | **动作直算**，不从标签反推 |
-| events | row_flash / smile_onset / lip_press / gaze_aversion / nod / head_turn / blink，各带 start_ms / peak_ms / end_ms / duration_ms | events.js |
-| link | 左右眨眼水平与是否单眼 | features.js |
-| emission_status | ok / unknown；**unknown 表示没看清，此时 labels 为空、调用方不发 model_result** | tracker |
+| `regions` | 眉、眼、口鼻、下颌的均值与峰值 | 52 维 blendshape 聚合 |
+| `asym` | 眉、嘴、脸颊左右动作的绝对差 | 成对动作单元 |
+| `intensity` | 相对个人基线的动作强度，范围 0–1 | `features.js` |
+| `affect` | 效价、唤醒、置信度、来源、证据与一致性 | `affect.js` 根据动作估计 |
+| `events` | 抬眉、微笑、抿嘴、移开视线、点头、转头、眨眼等动作的起止与峰值 | `events.js` |
+| `blink` | 左右眨眼水平与是否单眼眨眼 | `features.js` |
+| `emission_status` | 分类结果状态，取 `ok` 或 `unknown` | tracker |
 
-三条约定：
+事件持续达到阈值后才发布。效价与标签的比对结果保存在 `affect.consistency`，供调试使用。
 
-1. **事件在持续满 minMs 后才对外宣布 start**（80–200 ms，仍在 300 ms 预算内），
-   单帧噪声不会产生有头无尾的事件；
-2. **ffect 与标签只做一致性检查**（ffect.consistency 报告 agree/conflict），不互相修正——
-   文档明确说由标签反推效价是循环论证；
-3. **v1 帧不带这些字段**：`toVisionFrame` 默认按 `contractVersion=1` 裁剪，
-   只发契约声明的 `seq/t_ms/event/confidence/quality + labels/model_version/classification_status`；
-   过程量与生命周期字段只在 `contractVersion>=2` 时写入（有测试断言 v1 帧的 key 集合与契约完全一致）。
-4. **契约尚未升版**：这些字段随 model_result 一起发出，但 pp/transport.py 目前只取
-   event/quality/at 与 labels[:8]，会忽略这些**字段**。注意：`affect_state` 是**新事件名**，v1 枚举不接受，升版前客户端不发（见 `docs/contract-v2-proposal.md` 第 7 节）；
-   emit.js 已放宽校验（extended fields），	ools/replay_contract.py 仍只按 v1 校验。
-
+- 视觉契约第 2 版已在服务端启用。页面在 bootstrap 返回 `features.vision_revision >= 2` 时上报 `affect_state`，WebSocket 公共帧仍用 `v: 1`。
+- `toVisionFrame` 默认兼容旧服务端，字段集合为事件契约声明的字段排除 `EXTENDED_KEYS`，第 2 版可携带过程量与生命周期字段。
+- 服务端接受 `affect_state` 和显式声明 `emission_status="unknown"` 的空标签帧。当前 tracker 仅在有候选时推送分类，过程量使用独立回调。
+- `python tools/replay_contract.py --case visual-practice` 回放新版样例。跨语言验证步骤见[验收说明](docs/acceptance.md#1-视觉契约第-2-版已启用)。
 
 ### 个人基线与条件漂移（第 2 步）
 
@@ -346,7 +337,7 @@ await startVision(video, onObservation, { useWorker: false, emotionClassifier: c
 | --- | --- |
 | 真实模型只能 useWorker: false | worker 是 classic 脚本（MediaPipe 需要 importScripts），不能动态 import ONNX 运行时 |
 | 预处理必须与 ision/training/common.py 一致 | 224×224 / bilinear / RGB / ÷255 / ImageNet mean-std；ision/tests/test_preprocess_parity.py 会跨语言比对，任一边改了都会 fail |
-| label_version 不进事件 | 契约的 model_result 只有 model_version 与 labels；label_version 只用于本地校验与调试展示。要写进事件必须先改 contracts（找陈尧武） |
+| `label_version` | 视觉契约第 2 版可在 `model_result` 中携带，兼容旧服务端时由组帧器裁掉 |
 
 preprocess.js 提供 cropFaceTo224()（按脸框扩成正方形再缩放）与 	oNCHWTensor()（NCHW + 归一化），
 两者都是纯函数，可单独测试；没有 canvas 的环境会返回 

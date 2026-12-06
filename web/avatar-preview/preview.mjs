@@ -497,7 +497,7 @@ export function mount(bootstrap, send, adapters = {}) {
     }
     livePanel.timeline.observation(entry);
   }
-  const startVision = adapters.startVision ?? (async (video, observe, isCurrent) => {
+  const startVision = adapters.startVision ?? (async (video, observe, isCurrent, reportState) => {
     const [runtime, clock] = await Promise.all([
       import("/vision/runtime/index.js"), import("/wanghao/web/audio/clock.js"),
     ]);
@@ -522,6 +522,7 @@ export function mount(bootstrap, send, adapters = {}) {
         if (!isCurrent()) return;
         visionPanel.updateAffect(state);
         applyVisionState(state);
+        reportState(state);
       },
       onCalibration(result) { if (isCurrent()) visionPanel.updateCalibration(result); },
       onStats(stats) { if (isCurrent()) visionPanel.updateStats(stats); },

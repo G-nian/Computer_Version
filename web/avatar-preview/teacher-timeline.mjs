@@ -190,7 +190,8 @@ export function createTeacherTimeline(labels) {
     },
     event(direction, frame, result) {
       const { type, turn_id, sentence_id, state, scene_id, audio_output, t_ms } = frame;
-      if (type === "input.audio" || (type === "reply.audio" && result === "handle")) return;
+      if (type === "input.audio" || (type === "reply.audio" && result === "handle")
+          || (type === "vision.event" && frame.event === "affect_state")) return;
       if (type === "transcript" && !frame.is_final) return;
       if (direction === "收" && result === "handle" && turn_id && (type === "turn.state" || type === "reply.text")) {
         recordTurn(frame);

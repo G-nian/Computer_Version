@@ -232,8 +232,8 @@ async function startOnMainThread(videoElement, onObservation, config, clock) {
           ? { source: videoElement, box: faceBox(face), gaze: eyeGaze(face), head: headPose(face), plan }
           : {};
         const model = emotion.update(frame.blendshapes, frame.t_ms, snapshot.quality, extras);
-        // 弱证据（emission_status=unknown）不发 model_result：契约要求 labels 非空，
-        // 文档也写明"未知结果不触发分类反馈"；12 Hz 的过程量走 onEmotion 给页面/面板。
+        // 契约第 2 版允许 unknown 带空 labels。运行时只在有候选时推送分类，
+        // 过程量走独立的 onEmotion 回调。
         if (model) {
           // model_result 与 12 Hz 过程量是两条通道：前者按 4 Hz 变化发，后者每帧都给页面
           if (model.emit_model_result && model.labels.length > 0) {

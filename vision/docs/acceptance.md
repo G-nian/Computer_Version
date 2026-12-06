@@ -1,62 +1,60 @@
 # 验收附件对照（视觉侧 FR1/FR2）
 
-日期：2026-12-04　负责人：王杰　分支：`feat/vision-real-metrics-ui`（PR #20）
+首次验收：2026-12-04，王杰（PR #20）。契约与自动化测试已按 PR #23 更新。
 
 | # | 验收项 | 状态 | 证据（可直接复跑） |
 | --- | --- | --- | --- |
-| 1 | v2 帧通过 `tools/replay_contract.py`，或明确「服务端未启用」 | **服务端未启用**（v2 帧必被拒） | `vision/tools/make_v2_frames.mjs` + `vision/tests/test_contract_v2_gate.py`（5 项） |
+| 1 | 视觉扩展帧通过服务端契约校验 | **服务端已启用**（`vision_revision=2`） | `tools/replay_contract.py --case visual-practice`；`vision/tests/test_contract_v2_gate.py`（4 项） |
 | 2 | v1 帧 key 集合的契约断言 | ✅ | `vision/tests/emit-contract.test.mjs`（4 项） |
-| 3 | Node 测试命令与输出 | ✅ 149 项 / 20 文件 | 命令见下；CI 已加 `vision-node` job 自动跑 |
+| 3 | Node 测试命令与输出 | ✅ 163 项 / 25 文件 | 命令见下，与 CI 的 `vision-node` 使用同一套件 |
 | 4 | 真实 ONNX 异步方案，或明确限制 + 显式失败测试 | **明确限制 + 显式失败** | `vision/tests/onnx-dryrun.test.mjs`（六/七）、`emotion-model.test.mjs`（tracker Promise） |
 | 5 | 10 分钟真实录像的回放指标 | **3/4 达标；归零项已移交** | 真实 10.2 分钟：`vision/docs/samples/metrics-real-10min.md`；P95 264 ms ✅ / 翻转 0.07 ✅ / stop 0 ✅ / 归零 10.4 s ❌ → `docs/open-issues/baseline-drift.md`（负责人待指派） |
 
-## 1. 契约版本：明确「服务端未启用」
+## 1. 视觉契约第 2 版已启用
 
-`contracts/events.v1.json:55` 的 `vision_event` 枚举只有
-`mouth_motion / head_turn / unavailable / model_result`；`app/transport.py:145-153` 的
-`parse_frame` 会调 `validate_message`，未知 event 直接 `ValueError` → `session.error/INVALID_EVENT`。
+`contracts/events.v1.json` 的 `vision_revision` 为 2，`vision_event` 包含 `affect_state`。
+WebSocket 公共帧仍用 `v: 1`。页面看到 bootstrap 的 `features.vision_revision >= 2` 后上报过程量。
+旧服务端未声明能力时，页面继续发送原有视觉事件，适配器的 `sendState()` 返回 `false`。
 
-跨语言验证（`vision/tests/test_contract_v2_gate.py`）：
+运行 `node vision/tools/make_v2_frames.mjs` 生成浏览器帧，再运行
+`python -m pytest vision/tests/test_contract_v2_gate.py -q`。四项断言如下。
 
 | 用例 | 断言 |
 | --- | --- |
-| `affect_state` | `validate_message` 抛 `expected one of [...]` |
-| `model_result` + 空 `labels` | 抛 `model_result requires model_version and labels` |
-| 两帧走 `app.transport.parse_frame` | 均抛 `ValueError` |
-| `mouth_motion` + 多余字段 | 通过（字段被忽略，事件名不被忽略） |
-
-客户端因此默认 `serverSupportsAffectState: false`：未声明服务端已支持前，`sendState()` 直接返回 false。
+| `test_fixture_has_both_v2_cases` | 夹具同时包含 `affect_state` 与空标签的 `model_result` |
+| `test_transport_accepts_browser_extension_frames` | 两帧均通过 `validate_message`，且 `parse_frame` 返回原帧和空错误码。空标签帧声明 `emission_status="unknown"` |
+| `test_required_affect_and_ranges` | 缺少 `affect` 或效价越界时拒绝该帧 |
+| `test_empty_labels_require_explicit_unknown` | `emission_status="ok"` 搭配空标签时拒绝该帧 |
 
 ## 2. v1 帧 key 集合的契约断言
 
 `vision/tests/emit-contract.test.mjs` 直接读 `contracts/events.v1.json` 生成期望集合：
 
-- v1 帧的 key 集合 **完全等于** `common + vision.event.required + optional`
+- v1 帧的字段集合为 `common + vision.event.required + optional` 排除 `EXTENDED_KEYS`
   （`v/type/session_id` + `seq/t_ms/event/confidence/quality` + `labels/model_version/classification_status`）；
 - v1 帧不出现 `regions/asym/intensity/affect/events/blink/gaze/head/emission_status/label_version`，
-  也不出现生命周期字段 `phase/start_ms/peak_ms/peak_value/end_ms/duration_ms`；
+  也不出现 `baseline_frames` 和生命周期字段 `phase/start_ms/peak_ms/peak_value/end_ms/duration_ms`；
 - v2（`contractVersion>=2`）才写入这些字段。
 
 ## 3. Node 测试：命令与输出
 
 ```powershell
 # Windows / PowerShell（仓库根目录）
-node --version    # v24.18.0
-Get-ChildItem vision/tests -Filter *.test.mjs | Sort-Object Name |
-  ForEach-Object { node $_.FullName }
+node --version
+$files = (Get-ChildItem vision/tests/*.test.mjs, tests/*.test.mjs, tests/web/*.test.mjs).FullName
+node --test $files
 ```
 
 ```bash
 # macOS / Linux / CI
 node --version
-node --test vision/tests/*.test.mjs   # 不加引号，交给 shell 展开
+node --test vision/tests/*.test.mjs tests/*.test.mjs tests/web/*.test.mjs
 python -m pytest vision/tests -q
 python tools/replay_contract.py
 ```
 
-结果：**19 个文件 / 142 项通过 / 0 项失败**（此前口头提到的 129 项是加入
-`scheduler / emit-contract / onnx-dryrun / report-privacy / api 重写`之前的旧数字）。
-完整输出（每个用例名与耗时）见 PR #20 描述；CI 的 `vision-node` job 会执行同一套测试。
+2026-12-06 复跑结果（Node v24.16.0）：**25 个文件，163 项通过，0 项失败**。
+CI 的 `vision-node` 使用 Node 20 执行同一套件，包括关镜后回调、数字人反射和分类面板回归。
 
 ## 4. 真实 ONNX：明确限制 + 显式失败
 

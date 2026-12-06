@@ -1,5 +1,7 @@
 # 契约升级提案 v2：视觉过程量（FR1/FR2）
 
+> PR #23 已启用视觉契约第 2 版。第 1–6 节保留提案时的背景及设计草案。当前运行口径见[接入说明](integration.md)和[会话协议](../../docs/weekend-wire.md)。
+
 > 提出：王杰（`vision/runtime`）　目标读者：陈尧武（`contracts/`、`app/transport.py`）
 > 目的：把已经算出来的「过程数据」无损送到服务端，替换目前"只收 8 类标签、1.5 s 过期"的口径。
 > 兼容性：**不是「服务端自动忽略」**。当前 v1 服务端会对未知 event 直接判非法
@@ -118,22 +120,8 @@ const transport = createTransportAdapter({
 客户端的 `createTransportAdapter` 默认 `serverSupportsAffectState: false`，
 在未声明支持前 `sendState()` 直接返回 false，不会发出去。
 
-## 7. 跨语言验证（已落地）
+## 7. 当前跨语言验证
 
-不是「看代码觉得会被拒绝」，而是把 v2 帧真正交给服务端的校验器跑一遍：
+运行 `node vision/tools/make_v2_frames.mjs` 生成帧，再用 `python -m pytest vision/tests/test_contract_v2_gate.py -q` 校验。
 
-```powershell
-node vision/tools/make_v2_frames.mjs                 # 生成 vision/tests/fixtures/v2-frames.jsonl
-python -m pytest vision/tests/test_contract_v2_gate.py -q
-```
-
-断言（当前 v1 契约）：
-
-| 用例 | 结果 |
-| --- | --- |
-| `affect_state` | `validate_message` 抛 `ValueError: expected one of [...]`（枚举不含它） |
-| `model_result` + 空 `labels` | 抛 `ValueError: model_result requires model_version and labels` |
-| 两帧走 `app.transport.parse_frame` | 均抛 `ValueError`（真实入口的行为，随后回 `session.error`） |
-| `mouth_motion` 加未知字段（regions/affect/phase…） | **通过**（事件名合法时，未声明字段确实被忽略） |
-
-最后一行是唯一成立「忽略」的地方：**字段**被忽略，**事件名**不会。
+启用视觉扩展的服务端接受 `affect_state` 和显式声明 `emission_status="unknown"` 的空标签帧。回归也覆盖缺少 `affect`、效价越界和非法空标签的拒绝条件。完整用例见[验收说明](acceptance.md)。

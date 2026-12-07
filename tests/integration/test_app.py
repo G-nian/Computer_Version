@@ -506,10 +506,12 @@ def test_browser_affect_frame_reaches_dialogue_and_survives_only_in_history(app,
     state = json.loads(fixture.read_text(encoding="utf-8").splitlines()[0])
     now = 1000.0
     monkeypatch.setattr("app.transport.monotonic", lambda: now)
+    monkeypatch.setattr("conversation.strategy.monotonic", lambda: now)
     seen = []
     respond = service.respond
 
     def capture(ctx, text, cancelled):
+        ctx.setdefault("decision_trace_sink", [])
         seen.append(ctx)
         return respond(ctx, text, cancelled)
 
@@ -523,10 +525,22 @@ def test_browser_affect_frame_reaches_dialogue_and_survives_only_in_history(app,
     def check_reply(ws, input_id):
         send(ws, sid, "input.text", input_id=input_id, text="我想继续聊聊今天发生的事。")
         receive(ws, sid, "transcript")
-        receive(ws, sid, "turn.state")
-        for _ in range(2):
-            shown(ws, sid, receive(ws, sid, "reply.text"))
-        receive(ws, sid, "turn.state")
+        entered = receive(ws, sid, "turn.state")
+        for count in range(4):
+            raw = ws.receive(timeout=5)
+            assert raw is not None, "Dialogue turn did not finish"
+            message = json.loads(raw)
+            validate_message("server", message, CATALOG)
+            assert message["session_id"] == sid
+            if message["type"] == "turn.state":
+                assert count > 0
+                assert message["state"] == "ready"
+                break
+            assert message["type"] == "reply.text"
+            assert message["turn_id"] == entered["turn_id"]
+            shown(ws, sid, message)
+        else:
+            pytest.fail("Dialogue turn exceeded its reply budget")
 
     with connect(client, origin) as ws:
         ready(ws, sid)
@@ -535,6 +549,7 @@ def test_browser_affect_frame_reaches_dialogue_and_survives_only_in_history(app,
             shown(ws, sid, receive(ws, sid, "reply.text"))
         receive(ws, sid, "turn.state")
         valid = dict(state, session_id=sid, values={"private": 1},
+                     affect={**state["affect"], "arousal": .82},
                      gaze={"gazeX": 0.05, "gazeY": None},
                      head={"yaw": 1.2, "pitch": 0, "roll": 0},
                      events=[{"kind": "blink", "state": "start", "start_ms": 999.5, "end_ms": None}])
@@ -546,6 +561,9 @@ def test_browser_affect_frame_reaches_dialogue_and_survives_only_in_history(app,
         for key in ("affect", "regions", "asym", "intensity", "blink", "gaze", "head", "events"):
             assert seen[-1]["affect_state"][key] == valid[key]
         assert "values" not in seen[-1]["affect_state"]
+        decision = seen[-1]["decision_trace_sink"][-1]
+        assert decision["strategy"]["delivery_hint"] == "unhurried"
+        assert "arousal" not in json.dumps(decision)
         assert seen[-1]["observations"][-1]["labels"] == labels
         summary = seen[-1]["affect_summary"]
         check_value(summary, CATALOG["types"]["affect_summary"], CATALOG["types"])
@@ -553,6 +571,7 @@ def test_browser_affect_frame_reaches_dialogue_and_survives_only_in_history(app,
 
         now += 1.51
         check_reply(ws, "expired")
+        assert seen[-1]["decision_trace_sink"][-1]["strategy"]["delivery_hint"] is None
         assert seen[-1]["affect_state"] is None
         assert len(seen[-1]["affect_history"]) == 1
         assert seen[-1]["affect_summary"] == summary
@@ -562,6 +581,7 @@ def test_browser_affect_frame_reaches_dialogue_and_survives_only_in_history(app,
              quality="unavailable", confidence=0)
         ws.send(json.dumps(dict(valid, seq=4, t_ms=1599)))
         check_reply(ws, "camera-off")
+        assert seen[-1]["decision_trace_sink"][-1]["strategy"]["delivery_hint"] is None
         assert seen[-1]["affect_state"] is None
         assert len(seen[-1]["affect_history"]) == 2
 
@@ -569,6 +589,7 @@ def test_browser_affect_frame_reaches_dialogue_and_survives_only_in_history(app,
         ready(ws, sid)
         assert receive(ws, sid, "turn.state")["reason"] == "reconnected"
         check_reply(ws, "reconnected")
+        assert seen[-1]["decision_trace_sink"][-1]["strategy"]["delivery_hint"] is None
         assert seen[-1]["affect_state"] is None
         assert seen[-1]["affect_summary"]["samples"] == 2
     assert client.get("/api/memories").json == {"items": []}

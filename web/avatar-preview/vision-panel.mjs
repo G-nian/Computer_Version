@@ -79,6 +79,7 @@ export function createVisionPanel({ onAffect = () => {} } = {}) {
   const frame = document.querySelector("#camera-frame");
   const placeholder = document.querySelector("#camera-placeholder");
   const metrics = document.querySelector("#vision-metrics");
+  const observations = document.querySelector("#vision-observations");
   const cv = document.querySelector("#vision-cv");
   const eventList = document.querySelector("#vision-events");
   const video = document.querySelector("#observation-video");
@@ -124,13 +125,17 @@ export function createVisionPanel({ onAffect = () => {} } = {}) {
   }
 
   for (const [label, key] of [
-    ["识别事件", "event"], ["质量", "quality"], ["置信度", "confidence"],
+    ["情绪效价", "valence"], ["唤醒度", "arousal"], ["估计置信度", "affectConfidence"],
+    ["估计来源", "affectSource"], ["表情分类", "emotion"], ["质量", "quality"], ["检测帧率", "fps"],
+  ]) {
+    row(metrics, label, key, { meter: key === "arousal" });
+  }
+  for (const [label, key] of [
+    ["识别事件", "event"], ["事件置信度", "confidence"],
     ["人脸", "face"], ["画面占比", "ratio"], ["嘴部开合", "mouth"],
     ["头部偏转", "yaw"], ["视线", "gaze"], ["亮度", "brightness"],
-    ["表情分类", "emotion"], ["情绪效价", "valence"], ["唤醒度", "arousal"],
-    ["检测帧率", "fps"],
   ]) {
-    row(metrics, label, key, { meter: ["confidence", "mouth", "ratio", "arousal"].includes(key) });
+    row(observations ?? metrics, label, key, { meter: ["confidence", "mouth", "ratio"].includes(key) });
   }
   for (const [label, key] of [
     ["原始嘴部值", "raw"], ["平滑嘴部值", "smoothed"], ["嘴上阈值", "above"],
@@ -149,8 +154,8 @@ export function createVisionPanel({ onAffect = () => {} } = {}) {
   function set(key, value, ratio) {
     const cell = cells.get(key);
     if (!cell) return;
-    if (cell.fill && ratio !== undefined) {
-      cell.fill.style.width = percent(ratio);
+    if (cell.fill) {
+      cell.fill.style.width = percent(Number.isFinite(ratio) ? ratio : 0);
       cell.text.textContent = value;
     } else {
       cell.dd.textContent = value;
@@ -198,6 +203,9 @@ export function createVisionPanel({ onAffect = () => {} } = {}) {
         affect.valence > 0.15 ? "偏积极" : affect.valence < -0.15 ? "偏消极" : "中性"}`
       : "—");
     set("arousal", affect ? percent(affect.arousal) : "—", affect?.arousal);
+    set("affectConfidence", Number.isFinite(directAffect?.value.confidence)
+      ? percent(directAffect.value.confidence) : "—");
+    set("affectSource", directAffect?.value.source || (current && !directAffect ? "分类标签加权" : "—"));
     setCv("labels", current?.name ?? "—");
     setCv("distribution", current
       ? current.labels.map((item) => `${LABEL_LABEL[item.label_id] ?? item.label_id} ${percent(item.score)}`).join(" · ")

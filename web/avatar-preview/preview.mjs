@@ -7,6 +7,7 @@ import { createVisionPanel } from "./vision-panel.mjs";
 import { mount as mountSession } from "./live-session.mjs";
 import { createMouthRenderer } from "./mouth-renderer.mjs";
 import { createReflex, audienceStatus } from "./reflex.mjs";
+import { bindInspector } from "./inspector.mjs";
 
 const manifestUrl = new URL("/assets/avatar/manifest.json", location.href);
 const sceneUrl = new URL("/assets/scene/manifest.json", location.href);
@@ -53,14 +54,10 @@ const trace = document.querySelector("#trace");
 const stage = document.querySelector("#stage");
 const stageStatus = document.querySelector("#stage-status");
 const assetsStatus = document.querySelector("#assets-status");
-const themePreset = document.querySelector("#theme-preset");
 const motionPreset = document.querySelector("#motion-preset");
 const weatherPreset = document.querySelector("#weather-preset");
 const teacherToggle = document.querySelector("#teacher-toggle");
-const panelToggle = document.querySelector("#panel-toggle");
-const characterThemes = document.querySelector("#character-themes");
 const characterDescription = document.querySelector("#character-description");
-const characterOpening = document.querySelector("#character-opening");
 const characterAppearance = document.querySelector("#character-appearance");
 const characterVoice = document.querySelector("#character-voice");
 const characterStrategy = document.querySelector("#character-strategy");
@@ -93,9 +90,8 @@ let affectTimer;
 let motionLevel = "full";
 let reflex;
 let frameMeter;
-let availableThemes = ["morning", "afternoon", "night"];
+let characterOpening = "";
 
-const THEME_NAMES = { morning: "清晨", afternoon: "午后", night: "夜谈" };
 const MOTION_NAMES = { system: "跟随系统", reduce: "减弱", off: "关闭" };
 const WEATHER_NAMES = { clear: "晴", cloudy: "阴", rain: "雨" };
 const motionQuery = typeof matchMedia === "function"
@@ -118,12 +114,6 @@ function setMotion(value) {
   syncSystemMotion();
   if (motionPreset.value !== selected) motionPreset.value = selected;
   try { localStorage.setItem("psyche-avatar-motion", selected); } catch {}
-}
-function setTheme(theme) {
-  const selected = availableThemes.includes(theme) ? theme : availableThemes[0];
-  document.body.dataset.theme = selected;
-  if (themePreset.value !== selected) themePreset.value = selected;
-  try { localStorage.setItem("psyche-avatar-theme", selected); } catch {}
 }
 function setWeather(value) {
   const selected = Object.hasOwn(WEATHER_NAMES, value) ? value : "clear";
@@ -210,6 +200,16 @@ function stopFrameMeter() {
   if (frameMeter && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frameMeter);
   frameMeter = undefined;
 }
+
+const inspector = bindInspector({
+  trigger: teacherToggle,
+  panel: document.querySelector("#developer-inspector"),
+  onVisibilityChange(open) {
+    document.body.dataset.teacher = open ? "on" : "off";
+    if (open && liveSession) startFrameMeter();
+    else stopFrameMeter();
+  },
+});
 
 function setStageAffect(value) {
   if (!Number.isFinite(value?.valence)) {
@@ -396,7 +396,7 @@ function render() {
     ? audienceStatus(pose)
     : [labels.state[pose.state], labels.expression[pose.expression], labels.scene[pose.scene]].join(" · ");
   if (stageStatus.textContent !== statusText) stageStatus.textContent = statusText;
-  const subtitle = displayed.caption || "等待字幕";
+  const subtitle = displayed.caption || (liveMode && characterOpening) || "等待字幕";
   if (caption.textContent !== subtitle) caption.textContent = subtitle;
   notice.hidden = !displayed.notice;
   if (notice.textContent !== displayed.notice) notice.textContent = displayed.notice;
@@ -421,13 +421,11 @@ function render() {
 function setupLivePanel() {
   if (livePanel) return;
   document.querySelector("#live-controls").hidden = false;
-  document.querySelector("#offline-mode").hidden = true;
-  document.querySelector("#reference-option").hidden = true;
-  document.querySelector("#anchors").closest("label").hidden = true;
-  sheet.classList.add("teacher-only");
+  document.querySelector("#live-settings").hidden = false;
+  document.querySelector("#offline-controls").hidden = true;
   document.querySelector("#avatar").setAttribute("aria-label", "数字人普绪喀");
   document.body.dataset.view = "live";
-  panelToggle.hidden = false;
+  teacherToggle.hidden = false;
   anchors.checked = reference.checked = false;
   visionPanel = createVisionPanel({ onAffect: setStageAffect });
   livePanel = createLivePanel({
@@ -460,7 +458,7 @@ export function mount(bootstrap, send, adapters = {}) {
   });
   scheduleBlink();
   setupLivePanel();
-  if (teacherToggle.checked) startFrameMeter();
+  if (inspector.isOpen()) startFrameMeter();
   livePanel.setup(bootstrap, ambientEnabled);
   visionPanel.resetHistory();
   visionPanel.show(Boolean(bootstrap.features.vision && navigator.mediaDevices));
@@ -633,42 +631,19 @@ async function initialize() {
   manifest = assets;
   document.querySelector("#character-name").textContent = character.name;
   characterDescription.textContent = character.personality;
-  characterOpening.textContent = character.opening;
+  characterOpening = character.opening;
   characterAppearance.textContent = character.appearance;
   characterVoice.textContent = character.voice;
   characterStrategy.textContent = character.strategy;
   document.body.dataset.characterVoice = character.voice_id ?? "";
 
-  // 角色卡真正决定可选主题；不再在代码里写死三选一。
-  const requestedThemes = Array.isArray(character.themes) && character.themes.length
-    ? character.themes.filter((name) => Object.hasOwn(THEME_NAMES, name))
-    : Object.keys(THEME_NAMES);
-  availableThemes = requestedThemes.length ? requestedThemes : Object.keys(THEME_NAMES);
-  themePreset.replaceChildren(...availableThemes.map((name) => new Option(THEME_NAMES[name], name)));
-  characterThemes.textContent = availableThemes.map((name) => THEME_NAMES[name]).join("、");
-
   syncSystemMotion();
   if (typeof motionQuery.addEventListener === "function") motionQuery.addEventListener("change", syncSystemMotion);
   else motionQuery.addListener?.(syncSystemMotion);
-  try { setTheme(localStorage.getItem("psyche-avatar-theme") || availableThemes[0]); } catch { setTheme(availableThemes[0]); }
   try { setMotion(localStorage.getItem("psyche-avatar-motion") || "system"); } catch { setMotion("system"); }
   setWeather("clear");
-  themePreset.addEventListener("change", () => setTheme(themePreset.value));
   motionPreset.addEventListener("change", () => setMotion(motionPreset.value));
   weatherPreset.addEventListener("change", () => setWeather(weatherPreset.value));
-  teacherToggle.addEventListener("change", () => {
-    const enabled = teacherToggle.checked;
-    document.body.dataset.teacher = enabled ? "on" : "off";
-    if (enabled && liveSession) startFrameMeter();
-    else stopFrameMeter();
-    livePanel?.timeline.config("view.teacher", enabled ? "讲解模式已开启" : "讲解模式已关闭");
-  });
-  panelToggle.addEventListener("click", () => {
-    const collapsed = document.body.dataset.panel !== "collapsed";
-    document.body.dataset.panel = collapsed ? "collapsed" : "open";
-    panelToggle.textContent = collapsed ? "展开对话" : "收起对话";
-    panelToggle.setAttribute("aria-expanded", String(!collapsed));
-  });
   cases = new Map(examples.map((example) => [example.id, example]));
   sceneView = mountScene({
     room: stage.querySelector(".stage-room"),
@@ -743,7 +718,7 @@ async function initialize() {
       mount(data, send) {
         if (data.features.memory) {
           memoryView ??= import("/static/memories.js")
-            .then(({bindMemories}) => bindMemories(document.querySelector("#memory-manager")))
+            .then(({ bindMemories }) => bindMemories(document.querySelector("#memory-manager"), { reveal: false }))
             .catch(() => null);
           memoryView.then((view) => view?.refresh());
         }
@@ -751,6 +726,7 @@ async function initialize() {
           startCapture,
           onEvent(event, result) {
             if (result === "handle" && event.type.startsWith("memory.")) {
+              if (event.type === "memory.propose") livePanel.openMemory();
               memoryView?.then((view) => view?.apply(event));
             }
           },

@@ -3,101 +3,114 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>2D 数字人本地预览</title>
+  <title>普绪喀</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/web/avatar-preview/preview.css">
   <link rel="stylesheet" href="/web/avatar-preview/theme/tokens.css">
+  <link rel="stylesheet" href="/web/avatar-preview/preview.css">
   <script type="module" src="/web/avatar-preview/preview.mjs"></script>
 </head>
 <body data-mode="preview" data-teacher="off" data-motion="system">
   <header class="page-header">
-    <div>
-      <p class="project">普绪喀的回信</p>
-      <h1>2D 数字人本地预览</h1>
+    <div class="identity">
+      <h1><span class="wordmark">Psyche</span> <span id="character-name">普绪喀</span></h1>
+      <p id="connection-status" class="connection-status" role="status">离线预览</p>
     </div>
     <div class="header-actions">
-      <label class="mode-toggle"><input id="teacher-toggle" type="checkbox"> 讲解模式</label>
-      <output id="assets-status" class="teacher-only" aria-live="polite">正在读取素材清单…</output>
-    </div>
-  </header>
-  <main>
-    <section class="stage-panel" aria-label="预览画面">
-      <div class="stage-toolbar">
-        <p class="project">预览画面</p>
-        <div class="stage-tools">
-          <label for="weather-preset">天气
-            <select id="weather-preset" aria-label="选择场景天气">
-              <option value="clear">晴</option><option value="cloudy">阴</option><option value="rain">雨</option>
-            </select>
-          </label>
-          <button id="panel-toggle" type="button" aria-controls="side-panel" aria-expanded="true" hidden>收起对话</button>
-        </div>
-      </div>
-      <div id="stage" data-scene="default" data-weather="clear">
-        <div class="stage-room"></div>
-        <div class="stage-aura" aria-hidden="true"></div>
-        <canvas id="avatar" role="img" aria-label="角色和锚点预览"></canvas>
-        <div id="stage-status" class="stage-status" role="status" aria-live="polite"></div>
-        <div class="captions">
-          <span class="project">字幕</span>
-          <p id="caption" aria-live="polite">等待预览</p>
-        </div>
-      </div>
-      <p id="notice" role="status" hidden></p>
-    </section>
-    <section id="side-panel" class="controls" aria-label="对话与设置">
-      <section class="character-card" aria-labelledby="character-name">
-        <div class="character-heading">
-          <div><p class="project">当前角色</p><h2 id="character-name">普绪喀</h2></div>
-          <div class="preset-row">
-            <label class="theme-picker" for="theme-preset">氛围
-              <select id="theme-preset" aria-label="选择界面氛围">
-                <option value="morning">清晨</option><option value="afternoon">午后</option><option value="night">夜谈</option>
+      <details class="settings">
+        <summary>设置</summary>
+        <div class="settings-content">
+          <div class="settings-grid">
+            <label for="weather-preset">天气
+              <select id="weather-preset">
+                <option value="clear">晴</option><option value="cloudy">阴</option><option value="rain">雨</option>
               </select>
             </label>
-            <label class="theme-picker" for="motion-preset">动效
-              <select id="motion-preset" aria-label="选择动效档位">
+            <label for="motion-preset">动效
+              <select id="motion-preset">
                 <option value="system">跟随系统</option><option value="reduce">减弱</option><option value="off">关闭</option>
               </select>
             </label>
           </div>
+          <div id="live-settings" class="checks" hidden>
+            <label id="voice-option" hidden>音色 <select id="voice-select"></select></label>
+            <label><input id="scene-lock" type="checkbox"> 锁定场景</label>
+          </div>
+          <fieldset class="ambient-controls">
+            <legend>背景声音</legend>
+            <label><input id="ambient" type="checkbox" disabled> 环境声</label>
+            <div class="settings-grid ambient-options">
+              <label for="ambient-preset">声音
+                <select id="ambient-preset" disabled><option value="auto">跟随场景和天气</option></select>
+              </label>
+              <label for="ambient-volume">音量
+                <input id="ambient-volume" type="range" min="0" max="100" value="60" disabled>
+              </label>
+            </div>
+            <p id="ambient-status" class="hint" role="status" hidden></p>
+          </fieldset>
+          <details class="session-details">
+            <summary>角色设定</summary>
+            <p id="character-description" class="hint"></p>
+            <dl class="metric-grid">
+              <dt>外观</dt><dd id="character-appearance"></dd>
+              <dt>声音</dt><dd id="character-voice"></dd>
+              <dt>回应方式</dt><dd id="character-strategy"></dd>
+            </dl>
+          </details>
         </div>
-        <p id="character-description" class="hint">温和、尊重边界、不评判；允许停顿。</p>
-        <p id="character-opening" class="character-opening">今天想从什么开始聊？</p>
-        <details class="session-details">
-          <summary>角色设定</summary>
-          <dl class="metric-grid">
-            <dt>外观</dt><dd id="character-appearance"></dd>
-            <dt>声音</dt><dd id="character-voice"></dd>
-            <dt>回应方式</dt><dd id="character-strategy"></dd>
-            <dt>主题</dt><dd id="character-themes">清晨、午后、夜谈</dd>
-          </dl>
-        </details>
-      </section>
+      </details>
+      <button id="teacher-toggle" type="button" aria-controls="developer-inspector" aria-expanded="false" hidden>开发参数</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="stage-panel" aria-label="数字人舞台">
+      <div id="stage" data-scene="default" data-weather="clear">
+        <div class="stage-room"></div>
+        <div class="stage-aura" aria-hidden="true"></div>
+        <canvas id="avatar" role="img" aria-label="角色和锚点预览"></canvas>
+        <p id="stage-status" class="stage-status" role="status"></p>
+      </div>
+      <p id="notice" role="status" hidden></p>
+    </section>
+
+    <section class="conversation-panel" aria-label="对话">
+      <div class="conversation-messages">
+        <div id="transcript-row" class="message message-user" hidden>
+          <span class="speaker">你</span>
+          <p id="transcript" aria-live="polite"></p>
+        </div>
+        <div class="message">
+          <span class="speaker">普绪喀</span>
+          <p id="caption" aria-live="polite">正在准备对话…</p>
+        </div>
+      </div>
       <div id="live-controls" hidden>
-        <p id="connection-status" class="hint" role="status">等待会话连接</p>
-        <form id="conversation-form">
-          <label for="conversation-input">给普绪喀发消息</label>
+        <details id="conversation-history" class="session-details conversation-history" hidden>
+          <summary>完整回复</summary>
+          <ol id="conversation-replies" tabindex="0" aria-label="本次对话的完整回复"></ol>
+        </details>
+        <form id="conversation-form" class="composer" aria-label="发送消息">
           <div class="conversation-row">
-            <input id="conversation-input" maxlength="500" autocomplete="off" required>
+            <input id="conversation-input" aria-label="给普绪喀发消息" placeholder="输入你想说的话…" maxlength="500" autocomplete="off" required>
+            <button id="send-text" class="primary" type="submit" disabled>发送</button>
           </div>
         </form>
-        <div class="control-bar" role="group" aria-label="对话操作">
-          <button id="send-text" type="submit" form="conversation-form" disabled>发送</button>
-          <button id="interrupt" type="button" disabled>打断</button>
-          <button id="reconnect" type="button" hidden>重连</button>
-          <button id="memory-toggle" type="button" aria-controls="memory-manager" aria-expanded="false" hidden>记忆</button>
-        </div>
-        <div class="checks">
-          <label><input id="speech-output" type="checkbox" disabled> 对白声音</label>
-          <label id="voice-option" hidden>音色 <select id="voice-select"></select></label>
-          <label id="microphone-option" hidden><input id="microphone" type="checkbox"> 麦克风</label>
-          <label id="camera-option" hidden><input id="camera" type="checkbox" aria-controls="vision-panel" aria-describedby="vision-summary"> 摄像头</label>
-          <label><input id="scene-lock" type="checkbox"> 锁定场景</label>
+        <div class="conversation-controls">
+          <div class="checks" role="group" aria-label="音视频设备">
+            <label id="microphone-option" hidden><input id="microphone" type="checkbox"> 麦克风</label>
+            <label id="camera-option" hidden><input id="camera" type="checkbox"> 摄像头</label>
+            <label><input id="speech-output" type="checkbox" disabled> 播报</label>
+          </div>
+          <div class="control-bar" role="group" aria-label="对话操作">
+            <button id="interrupt" type="button" disabled>打断</button>
+            <button id="reconnect" type="button" hidden>重连</button>
+            <button id="memory-toggle" type="button" aria-controls="memory-manager" aria-expanded="false" hidden>记忆</button>
+          </div>
         </div>
         <p id="device-status" class="hint" role="status"></p>
         <section id="memory-manager" aria-labelledby="memory-title" hidden>
-          <h3 id="memory-title">已保存的记忆</h3>
+          <h2 id="memory-title">已保存的记忆</h2>
           <p id="memory-status" class="hint" role="status"></p>
           <ul id="memories"></ul>
           <form id="draft" hidden>
@@ -107,65 +120,92 @@
             <button id="discard" type="button">丢弃</button>
           </form>
         </section>
-        <p id="transcript" class="hint" aria-live="polite" hidden></p>
-        <details id="conversation-history" class="session-details" hidden>
-          <summary>完整回复</summary>
-          <ol id="conversation-replies" tabindex="0" aria-label="本次对话的完整回复"></ol>
-        </details>
-        <section id="vision-panel" aria-labelledby="vision-title" hidden>
-          <h2 id="vision-title">视觉状态</h2>
-          <div id="camera-frame" data-camera="off" aria-busy="false">
-            <video id="observation-video" muted playsinline aria-hidden="true"></video>
-            <p id="camera-placeholder" aria-hidden="true">摄像头未开启</p>
-          </div>
-          <p id="vision-summary" class="hint" role="status">摄像头未开启</p>
-          <details id="teacher-vision-details" class="session-details teacher-only">
-            <summary>教师视觉证据</summary>
+      </div>
+    </section>
+
+    <aside id="developer-inspector" class="inspector" aria-labelledby="inspector-title" hidden>
+      <div class="inspector-header">
+        <h2 id="inspector-title">开发参数</h2>
+        <button id="inspector-close" type="button">收起</button>
+      </div>
+      <div class="inspector-tabs" role="group" aria-label="参数类别">
+        <button type="button" data-inspector-tab="vision" aria-controls="inspect-vision" aria-pressed="true">视觉</button>
+        <button type="button" data-inspector-tab="dialogue" aria-controls="inspect-dialogue" aria-pressed="false">对话</button>
+        <button type="button" data-inspector-tab="transport" aria-controls="inspect-transport" aria-pressed="false">链路</button>
+        <button type="button" data-inspector-tab="voice" aria-controls="inspect-voice" aria-pressed="false">语音</button>
+      </div>
+      <div class="inspector-content">
+        <div id="inspect-vision" data-inspector-panel="vision">
+          <section id="vision-panel" aria-label="视觉指标" hidden>
+            <p id="vision-summary" class="hint" role="status">摄像头未开启</p>
             <dl id="vision-metrics" class="metric-grid" aria-label="视觉指标"></dl>
             <details class="session-details">
-              <summary>识别调试数据</summary>
+              <summary>摄像头画面</summary>
+              <div id="camera-frame" data-camera="off" aria-busy="false">
+                <video id="observation-video" muted playsinline aria-hidden="true"></video>
+                <p id="camera-placeholder" aria-hidden="true">摄像头未开启</p>
+              </div>
+            </details>
+            <details class="session-details">
+              <summary>模型与动作细节</summary>
+              <dl id="vision-observations" class="metric-grid" aria-label="观察指标"></dl>
               <dl id="vision-cv" class="metric-grid" aria-label="识别调试数据"></dl>
               <ol id="vision-events" aria-label="视觉事件记录"></ol>
             </details>
             <details id="affect-trend" class="session-details">
-              <summary>12 秒状态变化趋势</summary>
+              <summary>最近 12 秒效价趋势</summary>
               <p id="affect-trend-empty" class="hint">等待新的视觉状态样本</p>
-              <svg id="affect-chart" viewBox="0 0 240 56" role="img" aria-label="最近 12 秒状态变化趋势" hidden>
+              <svg id="affect-chart" viewBox="0 0 240 56" role="img" aria-label="最近 12 秒效价趋势" hidden>
                 <path class="trend-midline" d="M0 28H240"></path>
                 <path id="affect-line" class="trend-line" d=""></path>
               </svg>
               <p id="affect-trend-caption" class="hint"></p>
             </details>
             <details id="affect-full-details" class="session-details">
-              <summary>整段状态变化趋势</summary>
+              <summary>整段效价趋势</summary>
               <p id="affect-full-empty" class="hint">等待新的视觉状态样本</p>
-              <svg id="affect-full-chart" viewBox="0 0 240 56" role="img" aria-label="整段状态变化趋势" hidden>
+              <svg id="affect-full-chart" viewBox="0 0 240 56" role="img" aria-label="整段效价趋势" hidden>
                 <path class="trend-midline" d="M0 28H240"></path>
                 <path id="affect-full-line" class="trend-line" d=""></path>
               </svg>
               <p id="affect-full-caption" class="hint"></p>
             </details>
-          </details>
-        </section>
-        <details id="teacher-evidence" class="session-details teacher-only">
-          <summary>逐轮决策证据</summary>
+          </section>
+          <p class="hint vision-unavailable">本次会话的视觉模块不可用。</p>
+        </div>
+        <div id="inspect-dialogue" data-inspector-panel="dialogue" hidden>
+          <h3>逐轮证据</h3>
           <p id="turn-evidence-empty" class="hint">等待第一轮对话</p>
           <ol id="turn-evidence" aria-label="按对话顺序排列的决策证据"></ol>
-        </details>
-        <details id="teacher-panel" class="session-details teacher-only">
-          <summary>教师调试时间轴</summary>
+        </div>
+        <div id="inspect-transport" data-inspector-panel="transport" hidden>
+          <dl class="metric-grid">
+            <dt>连接</dt><dd id="transport-status">等待连接</dd>
+            <dt>事件协议</dt><dd id="transport-version">—</dd>
+            <dt>视觉契约</dt><dd id="transport-vision">—</dd>
+          </dl>
+          <output id="assets-status" class="hint">正在读取素材清单…</output>
+          <output id="reflex-output"></output>
+          <h3>事件时间轴</h3>
           <p id="live-trace-empty" class="hint">还没有调试记录</p>
-          <output id="timing-output" aria-live="polite"></output>
-          <output id="reflex-output" aria-live="polite"></output>
           <ol id="live-trace" aria-label="会话调试记录，按记录时间排列" tabindex="0" hidden></ol>
-        </details>
+        </div>
+        <div id="inspect-voice" data-inspector-panel="voice" hidden>
+          <dl class="metric-grid">
+            <dt>语音识别</dt><dd id="voice-asr">—</dd>
+            <dt>语音合成</dt><dd id="voice-tts">—</dd>
+            <dt>播放方式</dt><dd id="voice-playback">仅字幕</dd>
+          </dl>
+          <h3>停声与闭口</h3>
+          <output id="timing-output"></output>
+          <p class="hint timing-empty">等待一次播报打断</p>
+        </div>
       </div>
-      <div id="offline-mode">
-        <label for="scenario">预览模式</label>
-        <select id="scenario" disabled>
-          <option value="">手动预览</option>
-        </select>
-      </div>
+    </aside>
+
+    <section id="offline-controls" class="offline-controls" aria-label="离线预览设置">
+      <label for="scenario">预览模式</label>
+      <select id="scenario" disabled><option value="">手动预览</option></select>
       <div id="manual-controls" class="select-grid">
         <label>对话状态<select id="state" disabled></select></label>
         <label>表情<select id="expression" disabled></select></label>
@@ -175,33 +215,17 @@
       </div>
       <div class="checks">
         <label><input id="anchors" type="checkbox" checked> 显示锚点</label>
-        <label id="reference-option"><input id="reference" type="checkbox"> 显示表情参考图</label>
+        <label><input id="reference" type="checkbox"> 显示表情参考图</label>
       </div>
       <dl id="anchor-coordinates" aria-label="锚点坐标"></dl>
       <a id="expression-sheet" hidden target="_blank" rel="noopener">查看表情对照板</a>
-      <fieldset class="ambient-controls">
-        <legend>背景声音</legend>
-        <label><input id="ambient" type="checkbox" disabled> 环境声</label>
-        <div class="ambient-options">
-          <label for="ambient-preset">声音
-            <select id="ambient-preset" aria-label="选择环境声" disabled>
-              <option value="auto">跟随场景和天气</option>
-            </select>
-          </label>
-          <label for="ambient-volume">音量
-            <input id="ambient-volume" aria-label="环境声音量" type="range" min="0" max="100" value="60" disabled>
-          </label>
-        </div>
-        <p id="ambient-status" class="hint" role="status" hidden></p>
-      </fieldset>
       <div id="replay-controls" hidden>
-        <p class="hint">离线样例 · 模拟播放时钟</p>
         <div class="buttons">
           <button id="play" type="button">自动回放</button>
           <button id="step" type="button">下一帧</button>
           <button id="reset" type="button">重置</button>
         </div>
-        <p id="progress" class="progress" role="status"></p>
+        <p id="progress" class="hint" role="status"></p>
         <ol id="trace" aria-label="协议事件"></ol>
       </div>
     </section>

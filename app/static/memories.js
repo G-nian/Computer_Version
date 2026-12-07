@@ -1,4 +1,4 @@
-export function bindMemories(root) {
+export function bindMemories(root, { reveal = true } = {}) {
   const list = root.querySelector("#memories");
   const draft = root.querySelector("#draft");
   const draftText = root.querySelector("#draft-text");
@@ -76,6 +76,6 @@ export function bindMemories(root) {
         && draftId === id) draft.hidden = true;
   });
 
-  root.hidden = false;
+  if (reveal) root.hidden = false;
   return {refresh, apply};
 }

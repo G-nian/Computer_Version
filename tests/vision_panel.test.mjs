@@ -70,7 +70,7 @@ test("公开分类使用原始最高分、唯一类别与来源状态", (t) => {
     panel.updateObservation({ ...entry, t_ms: ++tMs });
     assert.equal(emotion(), "未判定");
     assert.equal(cell("#vision-cv", "分类标签"), "—");
-    assert.equal(cell("#vision-metrics", "置信度"), "—");
+    assert.equal(cell("#vision-observations", "事件置信度"), "—");
     assert.doesNotMatch(get("#vision-summary").textContent, /%|悲伤|愤怒|中性|恐惧/);
     assert.doesNotMatch(get("#vision-events").children.at(-1).textContent, /%|悲伤|愤怒|中性|恐惧/);
   }
@@ -79,6 +79,24 @@ test("公开分类使用原始最高分、唯一类别与来源状态", (t) => {
   assert.equal(cell("#vision-cv", "分类标签"), "中性");
   panel.updateObservation(result([["happiness", 0.62]], { classification_status: "ok", t_ms: ++tMs }));
   assert.equal(emotion(), "高兴 · 62%");
+});
+
+test("开发参数区分估计置信度与事件置信度，并清除过期估计", (t) => {
+  const { panel, cell } = mount(t);
+  const metric = (label) => cell("#vision-metrics", label);
+  panel.updateDebug(goodFace);
+  assert.equal(metric("唤醒度"), "—");
+  panel.updateObservation({ event: "mouth_motion", t_ms: 20, quality: "good", confidence: 0.9 });
+  panel.updateAffect({
+    t_ms: 21, quality: "good",
+    affect: { valence: 0.24, arousal: 0.38, confidence: 0.68, source: "blendshape-au-v2" },
+  });
+  assert.equal(cell("#vision-observations", "事件置信度"), "90%");
+  assert.equal(metric("估计置信度"), "68%");
+  assert.equal(metric("估计来源"), "blendshape-au-v2");
+  assert.equal(metric("唤醒度"), "38%");
+  t.mock.timers.tick(1500);
+  for (const label of ["估计置信度", "估计来源", "唤醒度"]) assert.equal(metric(label), "—");
 });
 
 test("行为事件不能延长分类时效，静置后自动清除", (t) => {

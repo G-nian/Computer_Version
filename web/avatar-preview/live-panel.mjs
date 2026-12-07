@@ -13,8 +13,15 @@ export function createLivePanel({ submit, interrupt, reconnect, setVoice, setVoi
   const lock = document.querySelector("#scene-lock");
   const status = document.querySelector("#connection-status");
   const transcript = document.querySelector("#transcript");
+  const transcriptRow = document.querySelector("#transcript-row");
   const history = document.querySelector("#conversation-history");
   const replies = document.querySelector("#conversation-replies");
+  const transportStatus = document.querySelector("#transport-status");
+  const transportVersion = document.querySelector("#transport-version");
+  const transportVision = document.querySelector("#transport-vision");
+  const voiceAsr = document.querySelector("#voice-asr");
+  const voiceTts = document.querySelector("#voice-tts");
+  const voicePlayback = document.querySelector("#voice-playback");
   const timeline = createTeacherTimeline(labels);
   let tts = false;
   let online = false;
@@ -25,6 +32,8 @@ export function createLivePanel({ submit, interrupt, reconnect, setVoice, setVoi
     send.disabled = !online || changingVoice;
     speech.disabled = !online || !tts || changingVoice;
     voice.disabled = speech.disabled;
+    const playbackMode = speech.checked ? "语音与字幕" : "仅字幕";
+    if (voicePlayback.textContent !== playbackMode) voicePlayback.textContent = playbackMode;
   }
 
   async function changeVoice(value) {
@@ -42,6 +51,11 @@ export function createLivePanel({ submit, interrupt, reconnect, setVoice, setVoi
     }
   }
 
+  function setMemoryOpen(open) {
+    memory.hidden = !open;
+    memoryToggle.setAttribute("aria-expanded", String(open));
+  }
+
   document.querySelector("#conversation-form").addEventListener("submit", (event) => {
     event.preventDefault();
     if (changingVoice) return;
@@ -50,11 +64,7 @@ export function createLivePanel({ submit, interrupt, reconnect, setVoice, setVoi
   });
   stop.addEventListener("click", interrupt);
   retry.addEventListener("click", reconnect);
-  memoryToggle?.addEventListener("click", () => {
-    if (!memory) return;
-    memory.hidden = !memory.hidden;
-    memoryToggle.setAttribute("aria-expanded", String(!memory.hidden));
-  });
+  memoryToggle.addEventListener("click", () => setMemoryOpen(memory.hidden));
   speech.addEventListener("change", async () => {
     await changeVoice(speech.checked);
   });
@@ -66,6 +76,7 @@ export function createLivePanel({ submit, interrupt, reconnect, setVoice, setVoi
 
   return {
     timeline,
+    openMemory: () => setMemoryOpen(true),
     setup(bootstrap, ambientEnabled) {
       tts = Boolean(bootstrap.features.tts);
       voice.replaceChildren(...(bootstrap.voices ?? []).map(({ id, name }) => new Option(name, id)));
@@ -73,11 +84,16 @@ export function createLivePanel({ submit, interrupt, reconnect, setVoice, setVoi
       voiceOption.hidden = !tts || voice.options.length === 0;
       speech.checked = false;
       lock.checked = false;
-      if (memoryToggle) memoryToggle.hidden = !bootstrap.features.memory;
-      memoryToggle?.setAttribute("aria-expanded", "false");
-      if (memory) memory.hidden = true;
+      memoryToggle.hidden = !bootstrap.features.memory;
+      setMemoryOpen(false);
       history.hidden = true;
       replies.replaceChildren();
+      transcript.textContent = "";
+      transcriptRow.hidden = true;
+      transportVersion.textContent = bootstrap.v === undefined ? "—" : `v${bootstrap.v}`;
+      transportVision.textContent = bootstrap.features.vision_revision ?? "—";
+      voiceAsr.textContent = bootstrap.features.asr ? "可用" : "未启用";
+      voiceTts.textContent = tts ? "可用" : "未启用";
       voiceRequest += 1;
       changingVoice = false;
       syncControls();
@@ -88,13 +104,15 @@ export function createLivePanel({ submit, interrupt, reconnect, setVoice, setVoi
       status.dataset.state = state;
       const text = message ?? (online ? "会话已连接" : "正在连接会话");
       if (status.textContent !== text) status.textContent = text;
+      const transport = online ? `${location.protocol === "https:" ? "WSS" : "WS"} · ${text}` : text;
+      if (transportStatus.textContent !== transport) transportStatus.textContent = transport;
       retry.hidden = state !== "offline";
       syncControls();
     },
     view(view, activeTurn) {
-      const text = view.transcript ? "你的输入 · " + view.transcript : "";
+      const text = view.transcript || "";
       if (transcript.textContent !== text) transcript.textContent = text;
-      transcript.hidden = !view.transcript;
+      transcriptRow.hidden = !text;
       stop.disabled = !view.connected || !activeTurn;
       timeline.avatar(view);
     },

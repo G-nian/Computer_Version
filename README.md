@@ -1,6 +1,12 @@
 # Computer_Version
 A Project Designed for Computer Version Course Coverd by Grade 2026 Group No.1 YunNan Normal University
 
+## 这个系统是什么
+
+普绪喀的回信是一个“看人—理解—回应—记住”的心理辅助 / 陪伴系统：用摄像头、语音和文字理解用户当下状态，用有出处的对话技术回应，用数字人和语音表达，用个人心理情绪档案把对话接起来。它不是诊断工具，不测谎、不读心、不替代专业咨询，也不承诺疗效。
+
+- [项目总览与阶段目标（系统是什么、议定了什么、差距与最终效果）](docs/项目总览与阶段目标-2026-12-08.md)
+
 ## 普绪喀的回信 · 周末开发入口
 
 全组按 2026 年 11 月 28–29 日集中开发。先看[六人分工与两天联调时间表](docs/weekend-development.md)，再按自己的模块接接口。
@@ -15,6 +21,7 @@ A Project Designed for Computer Version Course Coverd by Grade 2026 Group No.1 Y
 
 ## 团队开发与提交（2026-12-08 起）
 
+- [项目总览与阶段目标](docs/项目总览与阶段目标-2026-12-08.md)
 - [团队开发与提交规范](docs/团队开发与提交规范-2026-12-08.md)
 - [PR 模板](.github/pull_request_template.md)
 - [成员目录](members/README.md)、[出处模板](members/REFERENCES_TEMPLATE.md)、[部署日志模板](members/DEPLOY_LOG_TEMPLATE.md)

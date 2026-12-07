@@ -13,6 +13,18 @@ A Project Designed for Computer Version Course Coverd by Grade 2026 Group No.1 Y
 - [PyCharm 环境与依赖](docs/development-environment.md)及[完整 Demo 基线和验收](docs/demo-development-baseline.md)
 - [Flask 启动、模块接入与联调验收](docs/text-integration.md)
 
+## 团队开发与提交（2026-12-08 起）
+
+- [团队开发与提交规范](docs/团队开发与提交规范-2026-12-08.md)
+- [PR 模板](.github/pull_request_template.md)
+- [成员目录](members/README.md)、[出处模板](members/REFERENCES_TEMPLATE.md)、[部署日志模板](members/DEPLOY_LOG_TEMPLATE.md)
+
+每个 PR 必须写清“依据与出处”、Agent 参与范围、本地部署与真实操作日志；禁止编造论文、DOI、数据、指标、截图或日志；借用代码/数据/模型/素材必须署名并遵守许可。**所有成员（含项目负责人）适用。**
+
+时间节点：**2026-12-20 开发冻结**，12-21 – 12-27 缓冲（只修缺陷、补证据、做部署复现），**12-28 最终提交**。
+
+成员入口：[王皓](members/wanghao/README.md)、[陈尧武](members/chenyaowu/README.md)、[施孔烨](members/shikongye/README.md)、[陈跃权](members/chenyuequan/README.md)、[王杰](members/wangjie/README.md)、[郭子毅](members/guoziyi/README.md)。
+
 ## 启动普绪喀
 
 ### 一键启动（Windows / macOS / Linux）

@@ -1997,6 +1997,9 @@ def respond(ctx, text: str, cancelled) -> ApprovedReply:
         summary_record = _read_summary_for_reply(ctx)
         previous_questions = _last_reply_questions(history)
         style = _reply_style(runtime.policy, text, previous_questions)
+        if mode == EXTENDED:
+            # 显式长回复不受 brief 的三句上限约束；把同一上限同步给提示词和审核。
+            style["max_sentences"] = _limits(runtime.policy, EXTENDED)["max_sentences"]
         vision_hint = visual_delivery(ctx.get("affect_state"), text, route)
         voice_hint = ctx.get("voice_delivery")
         hint = voice_hint or vision_hint

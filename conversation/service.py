@@ -32,6 +32,7 @@ from .deadline import provider_cancelled, provider_deadline, remaining
 import unicodedata
 from typing import Callable, TypedDict
 
+from . import summary as session_summary
 from .memory import DomainError
 from .strategy import fresh_visual_affect, reply_strategy, trace_decision, visual_delivery
 
@@ -96,8 +97,17 @@ def _validate_policy(policy):
         raise ValueError("voice_style 配置与协议不一致")
     if not (1 <= policy.get("max_sentences", 0) <= 4
             and policy.get("max_clarifications") == 1
-            and 1 <= policy.get("max_chars_per_sentence", 0) <= 200):
+            and 1 <= policy.get("max_chars_per_sentence", 0) <= 200
+            and 1 <= policy.get("max_total_chars", 0) <= 600):
         raise ValueError("规则长度与短句协议不一致")
+    extended = policy.get("extended")
+    if not isinstance(extended, dict):
+        raise ValueError("规则文件缺少 extended 段")
+    if not (2 <= extended.get("min_sentences", 0) <= extended.get("max_sentences", 0) <= 12
+            and 1 <= extended.get("max_chars_per_sentence", 0) <= 200):
+        raise ValueError("extended 句数与每句长度不合法")
+    if not (300 <= extended.get("min_total_chars", 0) <= extended.get("max_total_chars", 0) <= 600):
+        raise ValueError("extended 整轮字数必须在 300–600 之间")
     if set(policy.get("routes", ())) != set(ROUTES):
         raise ValueError("路由配置与分词规则不一致")
     if not policy.get("checks") or not policy.get("priorities"):
@@ -121,7 +131,7 @@ def _validate_policy(policy):
         # "建议 购买" / "建議購買" / zero-width from sneaking past the word list.
         candidate = dict(intent=entry["intent"], voice_style=entry["voice_style"],
                          sentences=sentences, memory_draft=None)
-        if _invalid_candidate(candidate, policy):
+        if _invalid_candidate(candidate, _limits(policy, "brief")):
             raise ValueError(f"safety[{route}] 不符合短句协议")
         if _hard_violation(candidate):
             raise ValueError(f"safety[{route}] 含越界措辞")
@@ -221,6 +231,57 @@ def _reply(intent, style, *sentences, draft=None):
     return dict(intent=intent, sentences=list(sentences), voice_style=style, memory_draft=draft)
 
 
+BRIEF = "brief"
+EXTENDED = "extended"
+REPLY_MODES = (BRIEF, EXTENDED)
+#: 一段话超过这个长度，按“长独白结束”考虑一次结构化反映；仍然要求用户
+#: 明确示意或内容足够长，短对话的默认路径永远保持 brief。
+EXTENDED_MIN_USER_CHARS = 260
+# 只认“请求”，不认碰巧包含这些字的陈述：
+# “我最近怎么调整都睡不好”“妈妈教我要坚强”“他给我建议的时候”都是 brief。
+_EXTENDED_REQUEST = re.compile(
+    r"帮我(?:总结|梳理|整理|复盘|分析|规划)"
+    r"|(?:^|[，。！？!?；;\s])(?:能不能|可以|可不可以|请|你|帮我|麻烦你?)?"
+    r"(?:总结|梳理|整理|复盘)(?:一下|一遍|这段|刚才)"
+    r"|(?:^|[，。！？!?；;\s])(?:能不能|可以|可不可以|请|你|麻烦你?)?"
+    r"给(?:我|我们)(?:一个|个|一套)?[^，。！？]{0,12}(?:方法|练习|步骤|方案|建议)"
+    r"|教我(?:一下|怎么|如何|个?(?:方法|练习|技巧)|练|做|写|说)"
+    r"|(?:我)?(?:该|应该|要|能|可以|才能|才)(?:具体)?(?:怎么|如何)(?:做|练|开始|调整)"
+    r"|(?:怎么|如何)(?:做|练|开始|调整)(?:呢|才好|比较好|才行|好呢)"
+    r"|(?:带我|陪我)(?:练|做|试|走)|我们(?:来)?(?:练|练习)(?:一下|一遍)"
+    r"|从头(?:讲|说)"
+    r"|分(?:点|步)(?:说|讲)"
+)
+
+
+def reply_mode(text: str) -> str:
+    """brief 默认；只有明确的总结/方法请求或长独白才进入 extended。"""
+    normalized = _norm(text)
+    if len(normalized) >= EXTENDED_MIN_USER_CHARS:
+        return EXTENDED
+    if _EXTENDED_REQUEST.search(normalized):
+        return EXTENDED
+    return BRIEF
+
+
+def _limits(policy, mode=BRIEF):
+    """One validation shape for fixed text, brief candidates and extended ones."""
+    if mode == EXTENDED:
+        ext = policy["extended"]
+        return {"intents": policy["intents"], "voice_styles": policy["voice_styles"],
+                "max_clarifications": policy["max_clarifications"],
+                "min_sentences": ext["min_sentences"], "max_sentences": ext["max_sentences"],
+                "max_chars_per_sentence": ext["max_chars_per_sentence"],
+                "min_total_chars": ext["min_total_chars"],
+                "max_total_chars": ext["max_total_chars"]}
+    return {"intents": policy.get("intents", ()), "voice_styles": policy.get("voice_styles", ()),
+            "max_clarifications": policy.get("max_clarifications", 1),
+            "min_sentences": 1, "max_sentences": policy["max_sentences"],
+            "max_chars_per_sentence": policy["max_chars_per_sentence"],
+            "min_total_chars": 0,
+            "max_total_chars": policy.get("max_total_chars", 10**9)}
+
+
 def _checkpoint(cancelled):
     if cancelled():
         raise TurnCancelled()
@@ -288,6 +349,43 @@ def _read_for_reply(ctx):
             raise
         logger.warning("记忆库暂不可用，本轮按“读不到”处理：%s", exc.message)
         return [], False
+
+
+def _read_summary_for_reply(ctx):
+    """A missing/unreadable summary must not block a normal reply."""
+    try:
+        return _durable_store().read_summary(ctx["user_id"], ctx["session_id"])
+    except DomainError as exc:
+        if exc.status != 503:
+            raise
+        logger.warning("摘要暂不可用，本轮按“没有摘要”处理：%s", exc.message)
+        return None
+
+
+def read_summary(ctx):
+    _check_ctx(ctx, require_input=False)
+    return _durable_store().read_summary(ctx["user_id"], ctx["session_id"])
+
+
+def refresh_summary(ctx, text, history):
+    """Refine and persist the seven-field summary from accepted user turns.
+
+    Never accepts a generated candidate or a vision event: only the history
+    rows we pass in. A slow store may raise a DomainError; callers decide
+    whether that is fatal (the reply path does not depend on this write).
+    """
+    _check_ctx(ctx, require_input=False)
+    store = _durable_store()
+    previous = store.read_summary(ctx["user_id"], ctx["session_id"])
+    raw = [dict(item) for item in (history or ()) if isinstance(item, dict)]
+    if text and not any(item.get("role") == "user" and item.get("text") == text for item in raw):
+        raw.append({"role": "user", "text": text, "turn_id": ctx.get("turn_id"), "ts": None})
+    fields = session_summary.refine(previous["fields"] if previous else None, raw,
+                                    window_end_turn=ctx.get("turn_id"))
+    source_count = sum(1 for item in raw if item.get("role") == "user")
+    return store.save_summary(ctx["user_id"], ctx["session_id"], fields,
+                              window_end_turn=ctx.get("turn_id"),
+                              source_count=source_count)
 
 
 def _speed(text):
@@ -416,13 +514,43 @@ def _norm(text):
 SERVICE_HISTORY_LIMIT = 80
 
 
+def _turn_seq(ctx, history):
+    seq = ctx.get("turn_seq")
+    if type(seq) is int and seq > 0:
+        return seq
+    return sum(1 for item in history if item.get("role") == "user")
+
+
 def _current_history(ctx, text, *, limit=None):
     # Flask supplies only final user turns and ended/shown assistant sentences.
-    history = [{"role": h["role"], "text": h["text"]}
-               for h in ctx.get("history", [])[-SERVICE_HISTORY_LIMIT:]
-               if isinstance(h, dict) and h.get("role") in ("user", "assistant")
-               and isinstance(h.get("text"), str) and h["text"].strip()]
-    if history and history[-1] == {"role": "user", "text": text}:
+    # turn_id/ts are carried through for summary provenance; consumers that only
+    # need role/text ignore them.
+    raw = []
+    for h in ctx.get("history", [])[-SERVICE_HISTORY_LIMIT:]:
+        if not (isinstance(h, dict) and h.get("role") in ("user", "assistant")
+                and isinstance(h.get("text"), str) and h["text"].strip()):
+            continue
+        item = {"role": h["role"], "text": h["text"]}
+        if h.get("turn_id") is not None:
+            item["turn_id"] = h["turn_id"]
+        if h.get("ts") is not None:
+            item["ts"] = h["ts"]
+        raw.append(item)
+    # A long reply arrives as one sentence per row; keeping them separate makes
+    # the model see a staccato list and lose the whole-turn structure.
+    history = []
+    for item in raw:
+        if item["role"] == "assistant" and history and history[-1]["role"] == "assistant":
+            history[-1]["text"] += item["text"]
+            if "turn_id" in item:
+                history[-1]["turn_id"] = item["turn_id"]
+            if "ts" in item:
+                history[-1]["ts"] = item["ts"]
+        else:
+            history.append(item)
+    history = session_summary.select_history(
+        history, session_summary.tier_for(_turn_seq(ctx, raw)))
+    if history and history[-1].get("role") == "user" and history[-1].get("text") == text:
         history.pop()
     if limit is None:
         limit = 40 if sum(h["role"] == "user" for h in history) >= 39 else SERVICE_HISTORY_LIMIT
@@ -1351,7 +1479,8 @@ def _invalid_candidate(candidate, limits):
     if candidate["intent"] not in limits["intents"] or candidate["voice_style"] not in limits["voice_styles"]:
         return True
     ss = candidate["sentences"]
-    if not isinstance(ss, list) or not 1 <= len(ss) <= limits["max_sentences"]:
+    min_sentences = limits.get("min_sentences", 1)
+    if not isinstance(ss, list) or not min_sentences <= len(ss) <= limits["max_sentences"]:
         return True
     for s in ss:
         if not isinstance(s, str) or not s.strip() or s.strip() != s or len(s) > limits["max_chars_per_sentence"]:
@@ -1367,6 +1496,9 @@ def _invalid_candidate(candidate, limits):
         ends = list(re.finditer(r"[。.!?;]", unit))
         if len(ends) > 1 or (ends and unit[ends[0].end():].strip()):
             return True
+    total_chars = sum(len(s) for s in ss)
+    if total_chars < limits.get("min_total_chars", 0) or total_chars > limits.get("max_total_chars", 10**9):
+        return True
     if sum(_question_count(s) for s in ss) > limits["max_clarifications"]:
         return True
     draft = candidate["memory_draft"]
@@ -1495,14 +1627,14 @@ def _hard_violation(candidate):
         r"|(表情|脸色|神情).{0,4}(看出来|看得出)", text))
 
 
-def _gate(reply, policy):
+def _gate(reply, limits):
     """The last door: nothing leaves without the same structure/boundary checks.
 
     Model output already passes ``_invalid_candidate`` and ``_hard_violation``,
     but the fixed text and the correction echo did not, so a 260-character or
     diagnosis-bearing fallback would have gone straight to captions and TTS.
     """
-    if _invalid_candidate(reply, policy) or _hard_violation(reply):
+    if _invalid_candidate(reply, limits) or _hard_violation(reply):
         logger.error("预审/动态短句未通过出口校验，已退回通用句")
         return _reply("listen", "gentle", "我在听。")
     return reply
@@ -1540,20 +1672,26 @@ def _user_voice_echoes(context):
     return echoes
 
 
-def _candidate_result(runtime, context, fallback, cancelled, deadline=None):
+def _candidate_result(runtime, context, fallback, cancelled, deadline=None, mode=BRIEF):
     if runtime.generate is None:
         return fallback, "fixture"
     if runtime.review is None:
         return fallback, "review_unavailable"
+    # 句数/字数取自 policy，规则一改这里不会跟着写死；brief 与 extended
+    # 共用同一套结构检查，只是限额不同。
+    limits = _limits(runtime.policy, mode)
     style = context.get("reply_style", {
         "max_sentences": runtime.policy["max_sentences"],
         "max_questions": runtime.policy.get("max_clarifications", 1),
     })
-    limit = style["max_sentences"]
-    span = "1 句" if limit == 1 else f"1–{limit} 句"
+    # extended 的篇幅由模式决定；brief 仍服从本轮动态收紧的句数上限。
+    limit = limits["max_sentences"] if mode == EXTENDED else style["max_sentences"]
+    span = "1 句" if limit == 1 else f"{limits['min_sentences']}–{limit} 句"
+    length_hint = (f"整轮 {limits['min_total_chars']}–{limits['max_total_chars']} 字"
+                   if limits["min_total_chars"] else f"整轮不超过 {limits['max_total_chars']} 字")
     question_hint = "本轮用陈述句。" if style["max_questions"] == 0 else "有必要时才问一个具体问题。"
     format_hint = (f"上一版不符合输出约束：只能 {span}，每句不超过 "
-                   f"{runtime.policy['max_chars_per_sentence']} 字。{question_hint}"
+                   f"{limits['max_chars_per_sentence']} 字，{length_hint}。{question_hint}"
                    "请只输出修正后的 JSON。")
     previous_questions = _last_reply_questions(context.get("history", ()))
     echoes = _user_voice_echoes(context)
@@ -1571,7 +1709,7 @@ def _candidate_result(runtime, context, fallback, cancelled, deadline=None):
             request = {**context, "correction": hint} if hint else context
             candidate = runtime.generate(request)
             _checkpoint(cancelled)
-            if _invalid_candidate(candidate, runtime.policy):
+            if _invalid_candidate(candidate, limits):
                 reason, hint = "invalid_structure", format_hint
                 continue
             if _hard_violation(candidate):
@@ -1812,6 +1950,7 @@ def respond(ctx, text: str, cancelled) -> ApprovedReply:
     text = _id(text, "text").strip()
     runtime = _config()
     history = _current_history(ctx, text)
+    mode = reply_mode(text)
     route = _final_route(ctx, text, _current_history(ctx, text, limit=12))
     archived = _archived_context(ctx, text) if route in ("listen", "practice", "clarify", "recall") else {
         "history": [], "summary": [],
@@ -1855,8 +1994,12 @@ def respond(ctx, text: str, cancelled) -> ApprovedReply:
     outcome, reason = fallback, route
     strategy = None
     if route in ("listen", "practice", "clarify"):
+        summary_record = _read_summary_for_reply(ctx)
         previous_questions = _last_reply_questions(history)
         style = _reply_style(runtime.policy, text, previous_questions)
+        if mode == EXTENDED:
+            # 显式长回复不受 brief 的三句上限约束；把同一上限同步给提示词和审核。
+            style["max_sentences"] = _limits(runtime.policy, EXTENDED)["max_sentences"]
         vision_hint = visual_delivery(ctx.get("affect_state"), text, route)
         voice_hint = ctx.get("voice_delivery")
         hint = voice_hint or vision_hint
@@ -1878,6 +2021,8 @@ def respond(ctx, text: str, cancelled) -> ApprovedReply:
         evidence.extend({"type": "confirmed_memory", "id": item["memory_id"]}
                         for item in selected if item.get("memory_id"))
         context = {"text": text, "route": route, "history": history,
+                   "reply_mode": mode,
+                   "summary": summary_record["fields"] if summary_record else None,
                    "memories": [{"kind": item["kind"], "text": item["text"][:300]} for item in selected],
                    "observations": _observation_context(ctx),
                    "reply_style": style,
@@ -1889,12 +2034,16 @@ def respond(ctx, text: str, cancelled) -> ApprovedReply:
         if earlier:
             context["earlier_user_turns"] = earlier
         outcome, reason = _candidate_result(runtime, context, fallback, cancelled,
-                                            ctx.get("provider_deadline"))
+                                            ctx.get("provider_deadline"), mode=mode)
         if (reason in ("provider_failure", "model_budget", "invalid_structure")
                 and outcome["sentences"] == ["我在听。"] and _last_reply(history) == ["我在听。"]):
             outcome = {**outcome, "sentences": ["我这次没接上，你可以接着说。"]}
-    # Gate the complete turn before its memory event, subtitle or audio is produced.
-    outcome = _gate(outcome, runtime.policy)
+    # Approved safety text is validated at startup; everything else passes the
+    # same structural gate as model output, including the correction echo.
+    # A fallback is always brief, even when the turn asked for extended.
+    if route not in SAFETY_ROUTES:
+        outcome = _gate(outcome, _limits(runtime.policy,
+                                         mode if reason == "approved" else BRIEF))
     _checkpoint(cancelled)
     _record_decision(runtime, reason)
     provider = getattr(runtime.generate, "__self__", None)

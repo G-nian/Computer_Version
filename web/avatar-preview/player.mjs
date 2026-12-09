@@ -3,7 +3,7 @@ const STOP_PROBE_SECONDS = 0.012;
 
 function decodePcm(context, { data, sample_rate: rate }) {
   const bytes = atob(data);
-  if (!bytes.length || bytes.length % 2 || ![16000, 24000].includes(rate)) {
+  if (!bytes.length || bytes.length % 2 || ![16000, 22050, 24000].includes(rate)) {
     throw new Error("音频块格式无效");
   }
   const audio = context.createBuffer(1, bytes.length / 2, rate);

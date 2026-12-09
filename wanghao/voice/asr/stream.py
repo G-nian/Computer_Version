@@ -36,6 +36,25 @@ TranscriptCallback = Callable[[str, str, bool], None]
 SpeechCallback = Callable[[bool, int, float], None]
 ErrorCallback = Callable[[str, str, bool], None]
 
+
+@dataclass(slots=True)
+class SegmentInfo:
+    """一个 ASR 段的最终结果和真实语音时刻（媒体时钟，毫秒）。
+
+    ``last_voice_t_ms`` 是最后一块有声音频的时间，不是 final 返回的时间；
+    上层用它计算 hold，避免把 endpoint 的尾静音算成“用户还在说”。
+    """
+
+    input_id: str
+    text: str
+    voiced_ms: int
+    onset_t_ms: int
+    last_voice_t_ms: int
+    end_t_ms: int
+
+
+SegmentCallback = Callable[[SegmentInfo], None]
+
 SAMPLE_RATE = 16000
 AUDIO_GAP = "AUDIO_GAP"
 ASR_UNAVAILABLE = "ASR_UNAVAILABLE"
@@ -57,6 +76,8 @@ class _Block:
 class _Segment:
     input_id: str
     samples: int = 0
+    voiced_samples: int = 0
+    onset_t_ms: int = 0
 
 
 def _rms_level(pcm: bytes) -> float:
@@ -88,6 +109,7 @@ class AsrStream:
         *,
         backend: Backend,
         on_speech: Optional[SpeechCallback] = None,
+        on_segment: Optional[SegmentCallback] = None,
         on_error: Optional[ErrorCallback] = None,
         sample_rate: int = SAMPLE_RATE,
         vad_threshold: float = 0.01,
@@ -102,6 +124,8 @@ class AsrStream:
             raise ValueError("session_id must be a non-empty string")
         if not callable(on_transcript):
             raise TypeError("on_transcript must be callable")
+        if on_segment is not None and not callable(on_segment):
+            raise TypeError("on_segment must be callable")
         if sample_rate != SAMPLE_RATE:
             raise ValueError("only 16000 Hz mono PCM is supported")
         if not 0.0 <= vad_threshold <= 1.0:
@@ -125,6 +149,7 @@ class AsrStream:
         self._backend = backend
         self._on_transcript = on_transcript
         self._on_speech = on_speech
+        self._on_segment = on_segment
         self._on_error = on_error
         self._logger = logger or logging.getLogger("voice.asr")
 
@@ -340,6 +365,7 @@ class AsrStream:
             return
         self._segment.samples += block.samples
         if voiced:
+            self._segment.voiced_samples += block.samples
             self._last_voice_sample = self._clock_samples
         if (
             self._segment.samples >= self._max_segment_samples
@@ -359,7 +385,8 @@ class AsrStream:
             self._pre_roll_samples -= oldest.samples
 
     def _activate(self, block: _Block, level: float) -> None:
-        self._segment = _Segment(input_id=self._new_input_id())
+        self._segment = _Segment(input_id=self._new_input_id(),
+                                 onset_t_ms=self._speech_onset_t_ms)
         self._partial_text = ""
         self._speech_run_samples = 0
         self._bump("segments")
@@ -418,6 +445,16 @@ class AsrStream:
         if text:
             self._bump("finals")
             self._emit_transcript(text, True)
+        trailing_ms = max(0, int((self._clock_samples - self._last_voice_sample)
+                                 * 1000 / self.sample_rate))
+        self._emit_segment(SegmentInfo(
+            input_id=segment.input_id,
+            text=text,
+            voiced_ms=int(segment.voiced_samples * 1000 / self.sample_rate),
+            onset_t_ms=segment.onset_t_ms,
+            last_voice_t_ms=max(segment.onset_t_ms, int(t_ms) - trailing_ms),
+            end_t_ms=int(t_ms),
+        ))
         self._emit_speech(False, t_ms, 0.0)
         self._reset_segment(notify_speech=False)
 
@@ -474,6 +511,14 @@ class AsrStream:
         except Exception:
             self._logger.exception("on_transcript callback failed")
 
+    def _emit_segment(self, info: SegmentInfo) -> None:
+        if self._on_segment is None:
+            return
+        try:
+            self._on_segment(info)
+        except Exception:
+            self._logger.exception("on_segment callback failed")
+
     def _emit_speech(self, active: bool, t_ms: int, level: float) -> None:
         if self._on_speech is None:
             return
@@ -498,6 +543,7 @@ def open_stream(
     *,
     backend: str | Backend | None = None,
     on_speech: Optional[SpeechCallback] = None,
+    on_segment: Optional[SegmentCallback] = None,
     on_error: Optional[ErrorCallback] = None,
     sample_rate: int = SAMPLE_RATE,
     vad_threshold: Optional[float] = None,
@@ -543,6 +589,7 @@ def open_stream(
         on_transcript,
         backend=backend_obj,
         on_speech=on_speech,
+        on_segment=on_segment,
         on_error=on_error,
         sample_rate=sample_rate,
         vad_threshold=vad_threshold,

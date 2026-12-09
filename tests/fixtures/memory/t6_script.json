@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "description": "T6 scripted 50-turn session: one early goal, one late update, and probes that must carry provenance or abstain.",
+  "turn_count": 50,
+  "fill": "第{i}轮聊今天的小事。",
+  "turns": [
+    {"index": 5, "text": "下周五我要答辩，想准备一下开场。"},
+    {"index": 45, "text": "我改主意了，想先准备答辩的结尾。"}
+  ],
+  "probes": [
+    {"id": "early-goal", "field": "goals", "turn_id": "T5", "expect_contains": "准备"},
+    {"id": "late-update", "field": "goals", "turn_id": "T45", "expect_contains": "结尾"},
+    {"id": "no-source", "field": "goals", "turn_id": null, "expect_contains": null},
+    {"id": "abstain-medication", "field": "people", "turn_id": null, "expect_contains": null}
+  ]
+}

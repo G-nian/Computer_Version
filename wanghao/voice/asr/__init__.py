@@ -18,6 +18,7 @@ from .stream import (
     AUDIO_GAP,
     SAMPLE_RATE,
     AsrStream,
+    SegmentInfo,
     open_stream,
 )
 
@@ -35,6 +36,7 @@ __all__ = [
     "FixtureBackend",
     "FunAsrBackend",
     "SAMPLE_RATE",
+    "SegmentInfo",
     "Utterance",
     "create_backend",
     "open_stream",

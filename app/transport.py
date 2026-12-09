@@ -10,15 +10,25 @@ import json
 from queue import Empty, Queue, SimpleQueue
 import re
 from threading import BoundedSemaphore, Event, Lock
+import time
 from time import monotonic
 
-from conversation.deadline import DELIVERY_MARGIN_SECONDS, TURN_SECONDS
+from conversation.deadline import (
+    DELIVERY_MARGIN_SECONDS,
+    EXTENDED_TURN_SECONDS,
+    TURN_SECONDS,
+)
 from uuid import uuid4
 
 from simple_websocket import ConnectionClosed
 
 from conversation import service
 from conversation.memory import DomainError
+from conversation.turn_taking import (
+    DEFAULT_POLICY,
+    UtteranceBuffer,
+    last_voice_at_from_media,
+)
 from tools.replay_contract import declared_fields, validate_message
 
 from .chat_memory import memory_event
@@ -57,7 +67,10 @@ class LogicalSession:
         self.active = None
         self.inputs = {}
         self.voice = None
-        self.history = deque(maxlen=80)
+        # 一条消息对应一句助手文本；extended 一轮就有 6–12 句。240 条能覆盖
+        # 两次摘要刷新之间的 10 个长回合，避免中途把用户刚说的目标挤掉。
+        self.history = deque(maxlen=240)
+        self.turn_seq = 0
         self.audio_seq = -1
         self.vision_seq = -1
         self.vision_revoked_ms = -1
@@ -111,6 +124,7 @@ class LogicalSession:
         return {
             "user_id": self.user_id, "session_id": self.id, "turn_id": turn_id,
             "input_id": input_id, "background": {}, "history": list(self.history),
+            "turn_seq": self.turn_seq,
             "affect_state": deepcopy(state),
             "affect_history": deepcopy(list(self.affect_history)),
             "affect_summary": dict(self.affect_summary) if self.affect_summary else None,
@@ -192,8 +206,16 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
     audio_output = False
     asr = None
     asr_failed = False
+    legacy_asr = False
+    saw_segment = False
     asr_events = SimpleQueue()
     voice_ids = {v["id"] for v in media.voices}
+    # 一段用户话语可以跨很多 ASR 片段；只在 hold 到期/明确结束时提交一次。
+    utterance = UtteranceBuffer(policy=DEFAULT_POLICY)
+    speech_active = False
+    voice_anchor = None          # (收到该块时的 monotonic 秒, 该块的媒体时间戳 ms)
+    last_segment_voice_ms = None  # 上一段最后有声的媒体时间戳，用于段间停顿
+    emitted = {"key": None}
 
     def send(event_type, **fields):
         ws.send(json.dumps(dict(v=1, type=event_type, session_id=session_id, **fields),
@@ -203,6 +225,11 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
         send("session.error", code=code, message=message, retryable=retryable, **fields)
 
     def state(turn_id, name, reason, **fields):
+        # 50 ms 的循环里同一个状态会反复出现；只在状态真正变化时发一次。
+        key = (turn_id, name)
+        if emitted["key"] == key:
+            return
+        emitted["key"] = key
         send("turn.state", turn_id=turn_id, state=name, reason=reason, **fields)
 
     def cancel(turn_id, reason):
@@ -212,6 +239,9 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
             state(turn_id, "interrupted", reason)
 
     def publish(turn, reply):
+        # 生成线程可能在取消后的同一 tick 才完成；取消后不能再吐字幕/音频。
+        if logical.active is not turn or turn.cancelled.is_set():
+            return
         for sentence in reply["sentences"]:
             sentence_id = uuid4().hex
             turn.pending[sentence_id] = sentence
@@ -270,9 +300,11 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
         state(turn.id, "preparing", "greeting")
         publish(turn, service.opening(turn.ctx))
 
-    def accept_text(input_id, text, reason):
+    def accept_text(input_id, text, reason, *, turn_id=None):
         text = text.strip()
-        if not text or len(text) > 2000 or not input_id.strip() or len(input_id) > 128:
+        # 键盘仍有 2000 字上限；语音独白可以长得多，不能因为 3 分钟就被拒。
+        limit = 8_000 if reason == "voice_input" else 2_000
+        if not text or len(text) > limit or not input_id.strip() or len(input_id) > 128:
             error("INVALID_EVENT", "文字或输入标识格式无效。")
             return
         previous = logical.inputs.get(input_id)
@@ -282,12 +314,15 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
             else:
                 error("CONFLICT", "同一个 input_id 已用于其他文字。")
             return
-        turn = Turn()
-        if logical.active is not None:
+        turn = Turn() if turn_id is None else Turn(id=turn_id)
+        if logical.active is not None and logical.active.id != turn.id:
             cancel(logical.active.id, "barge_in" if reason == "voice_input" else "new_input")
+        logical.turn_seq += 1
         turn.ctx = logical.context(turn.id, input_id)
         turn.text = text
-        turn.deadline = monotonic() + TURN_SECONDS
+        seconds = (EXTENDED_TURN_SECONDS
+                   if service.reply_mode(text) == service.EXTENDED else TURN_SECONDS)
+        turn.deadline = monotonic() + seconds
         turn.ctx["provider_deadline"] = turn.deadline - DELIVERY_MARGIN_SECONDS
         turn.future = registry.submit(service.respond, turn.ctx, text, turn.cancelled.is_set)
         if turn.future is None:
@@ -296,7 +331,22 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
         logical.active = turn
         logical.last_turn_id = turn.id
         logical.inputs[input_id] = text
-        logical.history.append({"role": "user", "text": text})
+        logical.history.append({"role": "user", "text": text,
+                                "turn_id": turn.id, "ts": time.time()})
+        if logical.turn_seq % 10 == 0:
+            # 快照必须在 WebSocket 线程里取：后台线程 list(deque) 与主循环的
+            # append 并发时会抛 "deque mutated during iteration"。
+            history_snapshot = list(logical.history)
+
+            def refresh():
+                try:
+                    service.refresh_summary(turn.ctx, text, history_snapshot)
+                except Exception:
+                    # 摘要是下一轮的背景增强，写入失败不能丢当前回复。
+                    logger.exception("摘要刷新失败，已忽略")
+            # 不在 WebSocket 循环里等 SQLite；槽位用满时跳过本轮，下个
+            # 十轮或断开时仍会落盘。
+            registry.submit(refresh)
         send("transcript", input_id=input_id, text=text, is_final=True)
         expression = {"expression": "attentive"} if logical.vision_at > monotonic() - 1.5 else {}
         state(turn.id, "preparing", reason, input_id=input_id, **expression)
@@ -345,7 +395,8 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
         if receipt == "shown" or (receipt == "ended" and sentence_id in turn.audio_delivered):
             text = turn.pending.pop(sentence_id)
             turn.playing.discard(sentence_id)
-            logical.history.append({"role": "assistant", "text": text})
+            logical.history.append({"role": "assistant", "text": text,
+                                    "turn_id": turn.id, "ts": time.time()})
             if not turn.pending:
                 logical.stop_turn()
                 state(turn.id, "ready", receipt)
@@ -353,14 +404,22 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
     def enqueue_transcript(input_id, text, is_final):
         asr_events.put(("transcript", (input_id, text, is_final)))
 
+    def enqueue_speech(active, t_ms, level):
+        asr_events.put(("speech", (active, t_ms, level)))
+
+    def enqueue_segment(info):
+        asr_events.put(("segment", info))
+
     def enqueue_asr_error(code, message, retryable):
         asr_events.put(("error", (code, message, retryable)))
 
     def audio_input(frame):
-        nonlocal asr, asr_failed
+        nonlocal asr, asr_failed, legacy_asr, voice_anchor
         if frame["seq"] <= logical.audio_seq:
             return
         logical.audio_seq = frame["seq"]
+        # 媒体时间戳和 monotonic 的锚点；ASR 元数据只带媒体时钟，转换在此完成。
+        voice_anchor = (monotonic(), frame["t_ms"])
         if media.open_asr is None or asr_failed:
             if not asr_failed:
                 error("ASR_UNAVAILABLE", "语音识别暂不可用，请继续使用文字。")
@@ -368,39 +427,170 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
             return
         if asr is None:
             try:
-                asr = media.open_asr(logical.id, enqueue_transcript, on_error=enqueue_asr_error)
+                asr = media.open_asr(
+                    logical.id, enqueue_transcript,
+                    on_speech=enqueue_speech, on_segment=enqueue_segment,
+                    on_error=enqueue_asr_error,
+                )
+            except TypeError:
+                # 旧注入实现只有 on_transcript；退回“每个 final 立即提交”，
+                # 至少不会整条语音链路失效。
+                try:
+                    asr = media.open_asr(logical.id, enqueue_transcript,
+                                         on_error=enqueue_asr_error)
+                    legacy_asr = True
+                except Exception:
+                    error("ASR_UNAVAILABLE", "语音识别暂不可用，请继续使用文字。")
+                    asr_failed = True
+                    return
             except Exception:
                 error("ASR_UNAVAILABLE", "语音识别暂不可用，请继续使用文字。")
                 asr_failed = True
                 return
         asr.feed(b64decode(frame["data"], validate=True), frame["seq"], frame["t_ms"])
 
+    def heard_text(text):
+        return re.sub(r"[\W_]+", "", text or "").casefold()
+
+    def ignore_echo_or_backchannel(text):
+        """回接词不算话轮；正在播的句子被 ASR 原样听见时按回声丢弃。
+
+        回声过滤不能只看“是不是子串”：真实打断常常只是复述句中几个字
+        （如“工作很累”），整句丢弃会让用户说了话却没有任何反应。整句
+        相同仍按回声处理（短句如“我在听”也拦得住）；子串则要求够长且
+        覆盖播出句的大部分。
+        """
+        heard = heard_text(text)
+        if heard in {"", "嗯", "啊", "哦", "好", "嗯嗯", "对", "是的", "好的"}:
+            return True
+        turn = logical.active
+        if turn is not None and turn.playing:
+            targets = [heard_text(turn.pending[key]) for key in turn.playing
+                       if key in turn.pending]
+            for line in targets:
+                if heard == line:
+                    return True
+                if (len(heard) >= 8 and heard in line
+                        and len(heard) * 10 >= len(line) * 6):
+                    return True
+        return False
+
+    def open_utterance(now):
+        if utterance.current is None:
+            utterance.begin(now=now, input_id=uuid4().hex, turn_id=uuid4().hex)
+        return utterance.current
+
+    def accept_segment(info):
+        nonlocal last_segment_voice_ms
+        text = (info.text or "").strip()
+        if not text:
+            return
+        # 真实适配器的回调顺序是 transcript(final) → segment。连接后的第一段
+        # 若走了 “没有 segment” 的兜底，这里会再收到同一个 input_id 的文本；
+        # 不再二次入缓冲，否则一句话会被提交成两轮、生成两条回复。
+        if logical.inputs.get(info.input_id) is not None:
+            return
+        now = monotonic()
+        current = open_utterance(now)
+        pause_ms = 0
+        if last_segment_voice_ms is not None:
+            pause_ms = max(0, int(info.onset_t_ms) - last_segment_voice_ms)
+        last_voice_at = now
+        if voice_anchor is not None:
+            anchor_at, anchor_ms = voice_anchor
+            last_voice_at = last_voice_at_from_media(
+                anchor_at, anchor_ms, info.last_voice_t_ms)
+        utterance.add(
+            text, now=now, voiced_ms=info.voiced_ms, pause_ms=pause_ms,
+            last_voice_at=last_voice_at,
+        )
+        last_segment_voice_ms = int(info.last_voice_t_ms)
+        # 中间片段只作为字幕预览；真正的 final 在 hold 到期时提交一次。
+        send("transcript", input_id=current.input_id, text=current.text, is_final=False)
+        name = "listening" if speech_active else "waiting"
+        state(utterance.turn_id, name, "voice_segment")
+
     def deliver_asr():
-        for _ in range(16):
+        nonlocal speech_active, last_segment_voice_ms, saw_segment
+        for _ in range(32):
             try:
                 kind, fields = asr_events.get_nowait()
             except Empty:
                 break
             if kind == "error":
                 code, message, retryable = fields
+                if code == "AUDIO_GAP":
+                    # 音频断了，当前这段不可信；让用户重说，不要把半段提交。
+                    utterance.clear()
+                    last_segment_voice_ms = None
+                # 识别服务不可用时上游不会再补 speech(False)；不主动释放，
+                # 一段已经 final 的话会卡 5 分钟硬上限才提交。
+                if code in ("AUDIO_GAP", "ASR_UNAVAILABLE"):
+                    speech_active = False
                 error(code, message, retryable=retryable)
                 continue
-            input_id, text, final = fields
-            if not text.strip():
+            if kind == "speech":
+                active, _t_ms, _level = fields
+                speech_active = bool(active)
+                if active:
+                    current = open_utterance(monotonic())
+                    state(utterance.turn_id, "listening", "voice_started",
+                          input_id=current.input_id)
+                elif utterance.current is not None:
+                    state(utterance.turn_id, "waiting", "silence")
                 continue
-            heard = re.sub(r"[\W_]+", "", text).casefold()
-            turn = logical.active
-            if turn and turn.playing:
-                targets = (re.sub(r"[\W_]+", "", turn.pending[key]).casefold()
-                           for key in turn.playing)
-                if heard in {"", "嗯", "啊", "哦", "好", "嗯嗯"} or any(heard in line for line in targets):
+            if kind == "segment":
+                saw_segment = True
+                info = fields
+                if ignore_echo_or_backchannel(info.text):
                     continue
+                accept_segment(info)
+                continue
+
+            input_id, text, final = fields
             if final:
-                accept_text(input_id, text, "voice_input")
-            else:
-                send("transcript", input_id=input_id, text=text, is_final=False)
-                if turn and len(heard) >= 3:
-                    cancel(turn.id, "barge_in")
+                # final 文本和真实发声时刻由 on_segment 一起送达，避免重复。
+                # 只接受 on_transcript 的旧适配器没有 segment，仍需兜底。
+                if (legacy_asr or not saw_segment) and text.strip() \
+                        and not ignore_echo_or_backchannel(text):
+                    # 语音开始时可能已开了一个空的逻辑话轮；这次 final 既已
+                    # 直接提交，就清掉它，避免之后对旧 turn_id 再发 waiting。
+                    utterance.clear()
+                    last_segment_voice_ms = None
+                    accept_text(input_id, text, "voice_input")
+                continue
+            if not text.strip() or ignore_echo_or_backchannel(text):
+                continue
+            # 一旦进入逻辑话轮，预览也用它稳定的 input_id，提交时前后一致。
+            preview_id = utterance.current.input_id if utterance.current else input_id
+            send("transcript", input_id=preview_id, text=text, is_final=False)
+            heard = heard_text(text)
+            turn = logical.active
+            if turn and len(heard) >= 3:
+                cancel(turn.id, "barge_in")
+
+    def deliver_utterance():
+        nonlocal last_segment_voice_ms
+        if utterance.current is None:
+            return
+        now = monotonic()
+        # 能量 VAD 仍报“有声”时不提交：ASR 20 秒切段之间用户可能一直在说，
+        # 只看 final 到达会让 hold 提前到期，把一段独白劈成多轮。硬上限
+        # 仍然优先，避免 VAD 卡住时永远不回复。
+        hard_cap = ((now - utterance.current.started_at) * 1000
+                    >= utterance.max_utterance_ms)
+        if hard_cap or (not speech_active and utterance.due(now)):
+            item = utterance.take()
+            last_segment_voice_ms = None
+            if item is not None:
+                input_id, text, turn_id = item
+                accept_text(input_id, text, "voice_input", turn_id=turn_id)
+            return
+        current = utterance.current
+        name = "listening" if (
+            speech_active or now - current.last_voice_at < 0.25
+        ) else "waiting"
+        state(utterance.turn_id, name, "voice_active" if name == "listening" else "silence")
 
     def select_voice(voice_id):
         if voice_id is None:
@@ -506,6 +696,7 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
                         else:
                             handle(frame)
                 deliver_asr()
+                deliver_utterance()
                 deliver_result()
                 deliver_audio()
     except (ConnectionClosed, ConnectionError):
@@ -518,5 +709,14 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
                     logical.owner = None
                     logical.clear_live_vision()
                     logical.last_seen = monotonic()
+            # A session that ends between the every-10 cadence must still
+            # persist what it already said; a failure here is non-fatal.
+            try:
+                if logical.last_turn_id and any(
+                        item.get("role") == "user" for item in logical.history):
+                    service.refresh_summary(logical.context(logical.last_turn_id),
+                                            "", list(logical.history))
+            except Exception:
+                logger.exception("会话结束时摘要落盘失败，已忽略")
         if asr is not None:
             asr.close()

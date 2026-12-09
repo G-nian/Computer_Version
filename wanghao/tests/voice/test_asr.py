@@ -33,6 +33,7 @@ class Events:
         self.condition = threading.Condition()
         self.transcripts: list[tuple[str, str, bool]] = []
         self.speech: list[tuple[bool, int, float]] = []
+        self.segments: list = []
         self.errors: list[tuple[str, str, bool]] = []
 
     def on_transcript(self, input_id: str, text: str, is_final: bool) -> None:
@@ -43,6 +44,11 @@ class Events:
     def on_speech(self, active: bool, t_ms: int, level: float) -> None:
         with self.condition:
             self.speech.append((active, t_ms, level))
+            self.condition.notify_all()
+
+    def on_segment(self, info) -> None:
+        with self.condition:
+            self.segments.append(info)
             self.condition.notify_all()
 
     def on_error(self, code: str, message: str, retryable: bool) -> None:
@@ -406,6 +412,33 @@ def test_on_speech_reports_onset_and_end_of_segment():
         assert states[0] is True
         assert states[-1] is False
         assert all(0.0 <= level <= 1.0 for _, _, level in events.snapshot()[1])
+
+
+def test_on_segment_reports_real_last_voice_not_final_time():
+    events = Events()
+    with open_stream(
+        "S1",
+        events.on_transcript,
+        on_segment=events.on_segment,
+        backend="fixture",
+        vad_threshold=0.01,
+        min_speech_ms=60,
+        pre_roll_ms=60,
+        end_silence_ms=200,
+        max_segment_ms=5000,
+    ) as stream:
+        seq, t_ms = feed_blocks(stream, 0, 15, amplitude=3000)   # 300 ms 有声
+        feed_blocks(stream, seq, 20)                              # 400 ms 静音
+        assert stream.flush(3.0)
+        assert events.wait_for(lambda e: bool(e.segments))
+        info = events.segments[0]
+        assert info.text == "我想先说一件事。"
+        assert info.input_id.startswith("A")
+        assert info.onset_t_ms == 0
+        assert 200 <= info.voiced_ms <= 320
+        # final 在 700 ms 块上返回，但最后有声在 300 ms 左右。
+        assert info.end_t_ms >= info.last_voice_t_ms + 180
+        assert info.last_voice_t_ms <= 320
 
 
 def test_input_validation_and_close_semantics():

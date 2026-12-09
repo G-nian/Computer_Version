@@ -19,6 +19,8 @@ import time
 import unicodedata
 from uuid import uuid4
 
+from . import summary as session_summary
+
 
 class DomainError(Exception):
     def __init__(self, status, code, message):
@@ -141,6 +143,11 @@ CREATE TABLE IF NOT EXISTS conv_slot_order (
 CREATE TABLE IF NOT EXISTS conv_item_withdrawals (
     uid TEXT, kind TEXT, item_hash TEXT, last_source_order INTEGER NOT NULL,
     PRIMARY KEY(uid,kind,item_hash)
+);
+CREATE TABLE IF NOT EXISTS conv_summaries (
+    uid TEXT, sid TEXT, revision INTEGER NOT NULL, fields TEXT NOT NULL,
+    window_end_turn TEXT, source_count INTEGER NOT NULL, updated_at REAL NOT NULL,
+    PRIMARY KEY(uid,sid)
 );
 CREATE TABLE IF NOT EXISTS conv_archive_consent (
     uid TEXT PRIMARY KEY NOT NULL, enabled INTEGER NOT NULL
@@ -626,6 +633,67 @@ class MemoryStore:
                 AND (expires_at IS NULL OR expires_at>?) ORDER BY updated_at DESC, id""",
                               (uid, self.clock()))
             return [self._public(r) for r in rows]
+
+    def read_summary(self, user_id, session_id):
+        """Return this session's rolling summary, or None. Never crosses users."""
+        uid = identity(user_id)
+        sid = required(session_id, "session_id")
+        with self._transaction() as db:
+            row = db.execute("SELECT * FROM conv_summaries WHERE uid=? AND sid=?",
+                             (uid, sid)).fetchone()
+        if row is None:
+            return None
+        return {"session_id": row["sid"], "revision": row["revision"],
+                "fields": session_summary.sanitize_fields(json.loads(row["fields"])),
+                "window_end_turn": row["window_end_turn"],
+                "source_count": row["source_count"], "updated_at": row["updated_at"]}
+
+    def save_summary(self, user_id, session_id, fields, *, window_end_turn=None,
+                     source_count=0, updated_at=None):
+        """Upsert a validated summary. Content-invalid input is a loud 400."""
+        uid = identity(user_id)
+        sid = required(session_id, "session_id")
+        try:
+            clean = session_summary.sanitize_fields(fields)
+        except (ValueError, TypeError) as exc:
+            raise invalid(f"摘要字段不合法：{exc}") from exc
+        encoded = json.dumps(clean, ensure_ascii=False, separators=(",", ":"))
+        if len(encoded.encode("utf-8")) > session_summary.MAX_JSON_BYTES:
+            raise invalid("摘要超过大小上限。")
+        if window_end_turn is not None:
+            window_end_turn = required(window_end_turn, "window_end_turn")
+        if type(source_count) is not int or source_count < 0:
+            raise invalid("source_count 必须为非负整数。")
+        now = self.clock() if updated_at is None else updated_at
+        if type(now) not in (int, float) or not math.isfinite(now):
+            raise invalid("updated_at 必须是有限 Unix 秒数。")
+        with self._transaction(write=True) as db:
+            previous = db.execute("SELECT revision FROM conv_summaries WHERE uid=? AND sid=?",
+                                  (uid, sid)).fetchone()
+            revision = (previous["revision"] + 1) if previous else 1
+            # An unchanged refresh must not look like new information.
+            if previous:
+                old = db.execute("SELECT fields FROM conv_summaries WHERE uid=? AND sid=?",
+                                 (uid, sid)).fetchone()
+                if old["fields"] == encoded:
+                    revision = previous["revision"]
+            db.execute("""INSERT INTO conv_summaries
+                (uid,sid,revision,fields,window_end_turn,source_count,updated_at)
+                VALUES(?,?,?,?,?,?,?)
+                ON CONFLICT(uid,sid) DO UPDATE SET revision=excluded.revision,
+                fields=excluded.fields, window_end_turn=excluded.window_end_turn,
+                source_count=excluded.source_count, updated_at=excluded.updated_at""",
+                       (uid, sid, revision, encoded, window_end_turn, source_count, now))
+        return {"session_id": sid, "revision": revision, "fields": clean,
+                "window_end_turn": window_end_turn, "source_count": source_count,
+                "updated_at": now}
+
+    def delete_summary(self, user_id, session_id):
+        """Deletion covers the summary row; callers must also drop any cache."""
+        uid = identity(user_id)
+        sid = required(session_id, "session_id")
+        with self._transaction(write=True) as db:
+            db.execute("DELETE FROM conv_summaries WHERE uid=? AND sid=?", (uid, sid))
 
     @staticmethod
     def _load(db, uid, ident, *, draft=False):

@@ -15,7 +15,7 @@ from app import create_app
 from app.media import Media
 from conversation import service
 from tools.replay_contract import CONTRACTS, check_value, validate_message
-from voice.asr import FixtureBackend, Utterance, open_stream
+from voice.asr import FixtureBackend, SegmentInfo, Utterance, open_stream
 
 
 CATALOG = json.loads((CONTRACTS / "events.v1.json").read_text(encoding="utf-8"))
@@ -95,6 +95,18 @@ def receive(ws, sid, kind):
     assert message["session_id"] == sid
     assert message["type"] == kind
     return message
+
+
+def receive_matching(ws, sid, kind, predicate=lambda message: True):
+    """跳过中间状态/预览，等到某个具体事件；事件本身仍走合同校验。"""
+    while True:
+        raw = ws.receive(timeout=5)
+        assert raw is not None, f"Timed out waiting for {kind}"
+        message = json.loads(raw)
+        validate_message("server", message, CATALOG)
+        assert message["session_id"] == sid
+        if message["type"] == kind and predicate(message):
+            return message
 
 
 def ready(ws, sid):
@@ -287,7 +299,7 @@ def test_voice_interrupt_and_text_fallback(app, origin, media):
     )
     called = []
 
-    def synthesize(text, style, cancelled, *, speech_rate, voice=None):
+    def synthesize(text, style, cancelled, *, speech_rate, voice=None, extra=""):
         called.append((text, style, speech_rate))
         if text != "你好。":
             raise TimeoutError()
@@ -320,6 +332,9 @@ def test_voice_interrupt_and_text_fallback(app, origin, media):
         send(ws, sid, "input.audio", seq=3, t_ms=60, sample_rate=16000,
              codec="pcm_s16le", data=silence)
         assert receive(ws, sid, "session.error")["code"] == "AUDIO_GAP"
+        # 首次有声先进入 listening/waiting；这是正式状态，不再是空白。
+        first_state = receive(ws, sid, "turn.state")
+        assert first_state["state"] in ("listening", "waiting")
         partial_text = receive(ws, sid, "transcript")
         assert not partial_text["is_final"]
         assert receive(ws, sid, "turn.cancel")["turn_id"] == greeting["turn_id"]
@@ -328,10 +343,144 @@ def test_voice_interrupt_and_text_fallback(app, origin, media):
              codec="pcm_s16le", data=silence)
         send(ws, sid, "input.audio", seq=5, t_ms=100, sample_rate=16000,
              codec="pcm_s16le", data=silence)
-        final = receive(ws, sid, "transcript")
-        assert final["is_final"] and final["input_id"] == partial_text["input_id"]
-        assert receive(ws, sid, "turn.state")["reason"] == "voice_input"
+        # 音频断点会清掉半段；重说后的 final 使用新的逻辑 input_id。
+        final = receive_matching(ws, sid, "transcript", lambda m: m["is_final"])
+        assert final["input_id"] and final["text"]
+        committed = receive_matching(
+            ws, sid, "turn.state", lambda m: m["reason"] == "voice_input")
+        assert committed["state"] == "preparing" and committed["turn_id"]
     assert called[0] == ("你好。", "neutral", 1.0)
+
+
+class ScriptedAsr:
+    """按 seq 吐出 ASR 事件；不启动线程，T5 回放不依赖真实识别速度。"""
+
+    def __init__(self, *, on_speech, on_segment, on_error=None):
+        self.on_speech = on_speech
+        self.on_segment = on_segment
+
+    def feed(self, pcm, seq, t_ms):
+        if seq == 0:
+            self.on_speech(True, 0, 0.5)
+            self.on_segment(SegmentInfo(
+                "A1", "我今天很累。", 1_000, 0, 1_000, 1_000))
+        elif seq == 1:
+            self.on_segment(SegmentInfo(
+                "A2", "但是又睡不着。", 1_000, 1_200, 2_200, 2_200))
+        elif seq == 2:
+            self.on_segment(SegmentInfo(
+                "A3", "脑子里一直在转。", 1_000, 2_400, 3_400, 3_400))
+            self.on_speech(False, 3_400, 0.0)
+
+    def close(self):
+        return None
+
+
+class TranscriptBeforeSegmentAsr:
+    """模仿真实 AsrStream 的回调顺序：final 文本先于 segment 到达。"""
+
+    def __init__(self, _session_id, on_transcript, *, on_speech, on_segment, on_error=None):
+        self.on_transcript = on_transcript
+        self.on_speech = on_speech
+        self.on_segment = on_segment
+
+    def feed(self, pcm, seq, t_ms):
+        if seq == 0:
+            self.on_speech(True, 0, 0.5)
+            self.on_transcript("A1", "我今天很累。", True)
+            self.on_segment(SegmentInfo(
+                "A1", "我今天很累。", 1_000, 0, 1_000, 1_000))
+        elif seq == 1:
+            self.on_speech(False, 3_400, 0.0)
+
+    def close(self):
+        return None
+
+
+class BrokenAsr:
+    """识别服务说完一段就断了，上游不会再补 speech(False)。"""
+
+    def __init__(self, *, on_speech, on_segment, on_error=None, **_kwargs):
+        self.on_speech = on_speech
+        self.on_segment = on_segment
+        self.on_error = on_error
+
+    def feed(self, pcm, seq, t_ms):
+        if seq == 0:
+            self.on_speech(True, 0, 0.5)
+            self.on_segment(SegmentInfo(
+                "A1", "我今天很累。", 1_000, 0, 1_000, 1_000))
+        elif seq == 1:
+            self.on_error("ASR_UNAVAILABLE", "识别服务断开。", True)
+
+    def close(self):
+        return None
+
+
+def test_asr_unavailable_does_not_hold_finalized_text(app, origin, media):
+    media.open_asr = lambda *args, **kwargs: BrokenAsr(**kwargs)
+    client = app.test_client()
+    client.get("/")
+    sid = bootstrap(client)
+    silence = b64encode(bytes(640)).decode("ascii")
+    with connect(client, origin) as ws:
+        ready(ws, sid)
+        send(ws, sid, "input.audio", seq=0, t_ms=0,
+             sample_rate=16000, codec="pcm_s16le", data=silence)
+        send(ws, sid, "input.audio", seq=1, t_ms=1_200,
+             sample_rate=16000, codec="pcm_s16le", data=silence)
+        final = receive_matching(ws, sid, "transcript", lambda m: m["is_final"])
+        assert final["text"] == "我今天很累。"
+
+
+def test_transcript_before_segment_commits_only_once(app, origin, media):
+    media.open_asr = lambda *args, **kwargs: TranscriptBeforeSegmentAsr(*args, **kwargs)
+    client = app.test_client()
+    client.get("/")
+    sid = bootstrap(client)
+    silence = b64encode(bytes(640)).decode("ascii")
+    with connect(client, origin) as ws:
+        ready(ws, sid)
+        send(ws, sid, "input.audio", seq=0, t_ms=0,
+             sample_rate=16000, codec="pcm_s16le", data=silence)
+        send(ws, sid, "input.audio", seq=1, t_ms=1_200,
+             sample_rate=16000, codec="pcm_s16le", data=silence)
+        final = receive_matching(ws, sid, "transcript", lambda m: m["is_final"])
+        assert final["text"] == "我今天很累。"
+        # 兜底提交后，segment 不能把同一句话再提交一次。
+        for _ in range(20):
+            raw = ws.receive(timeout=0.1)
+            if raw is None:
+                continue
+            message = json.loads(raw)
+            validate_message("server", message, CATALOG)
+            assert not (message["type"] == "transcript" and message["is_final"])
+
+
+def test_long_monologue_commits_one_merged_utterance(app, origin, media):
+    media.open_asr = lambda *args, **kwargs: ScriptedAsr(**kwargs)
+    client = app.test_client()
+    client.get("/")
+    sid = bootstrap(client)
+    silence = b64encode(bytes(640)).decode("ascii")
+    with connect(client, origin) as ws:
+        ready(ws, sid)
+        # 三段 ASR final，中间没有足够长的停顿；必须聚成一个逻辑话轮。
+        for seq in range(3):
+            send(ws, sid, "input.audio", seq=seq, t_ms=seq * 1_200,
+                 sample_rate=16000, codec="pcm_s16le", data=silence)
+        final = receive_matching(ws, sid, "transcript", lambda m: m["is_final"])
+        assert "我今天很累" in final["text"]
+        assert "又睡不着" in final["text"]
+        assert "脑子里一直在转" in final["text"]
+        # 提交后不应再出现第二个 final（同一段独白被切成多轮）。
+        for _ in range(20):
+            raw = ws.receive(timeout=0.1)
+            if raw is None:
+                continue
+            message = json.loads(raw)
+            validate_message("server", message, CATALOG)
+            assert not (message["type"] == "transcript" and message["is_final"])
 
 
 def test_voice_selection(app, origin, media):
@@ -340,7 +489,7 @@ def test_voice_selection(app, origin, media):
     media.cloud_voices = {"B": "cloud-B", "13": "cloud-13"}
     heard = []
 
-    def synthesize(text, style, cancelled, *, speech_rate, voice=None):
+    def synthesize(text, style, cancelled, *, speech_rate, voice=None, extra=""):
         heard.append(voice)
         yield b"\x01\x00", 24000
 

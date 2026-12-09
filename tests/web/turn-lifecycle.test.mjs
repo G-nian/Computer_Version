@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mount } from "../../web/avatar-preview/live-session.mjs";
 
-function setup() {
+function setup({ tts = false } = {}) {
   let pose;
   const stopCalls = [];
   const session = mount(
-    { session_id: "session", scene_id: "default", features: { tts: false } },
+    { session_id: "session", scene_id: "default", features: { tts } },
     () => true,
     {
       createPlayer() {
@@ -48,7 +48,8 @@ test("waiting and ready do not cancel either", (t) => {
 });
 
 test("only a new preparing turn supersedes old audio", (t) => {
-  const { session, event, startReply, stopCalls, view } = setup();
+  // 只有启用语音时旧句才会留在播放队列里，测试才真的覆盖“顶掉旧音频”。
+  const { session, event, startReply, stopCalls, view } = setup({ tts: true });
   t.after(() => session.dispose());
   startReply("T1");
   event("turn.state", { turn_id: "T2", state: "preparing", reason: "voice_input" });
@@ -61,6 +62,7 @@ test("listening after an explicit cancel is not dropped", (t) => {
   t.after(() => session.dispose());
   event("turn.cancel", { turn_id: "T1", reason: "barge_in" });
   event("turn.state", { turn_id: "T2", state: "listening", reason: "voice_started" });
-  assert.deepEqual(stopCalls, []);
+  // 显式取消本身要停掉 T1；关键是随后的 listening 不能被丢掉。
+  assert.deepEqual(stopCalls, ["T1"]);
   assert.equal(view().state, "listening");
 });

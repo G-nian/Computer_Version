@@ -1,6 +1,9 @@
 """T1 长文本指标：纯函数与合成音频，不联网、不调用 TTS。"""
 
-import numpy as np
+import pytest
+
+# CI 的最小测试环境未安装 numpy；指标测试应跳过，而不是让整个 pytest 收集失败。
+np = pytest.importorskip("numpy", reason="长文本指标需要 numpy")
 
 from wanghao.tools.voice import long_text_eval as m
 

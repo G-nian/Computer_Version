@@ -1,99 +1,130 @@
-export function createLivePanel({ submit, interrupt, reconnect, setVoice, setVoiceId, setSceneLock }) {
+import { createTeacherTimeline } from "./teacher-timeline.mjs";
+
+export function createLivePanel({ submit, interrupt, reconnect, setVoice, setVoiceId, setSceneLock, labels }) {
   const input = document.querySelector("#conversation-input");
   const send = document.querySelector("#send-text");
   const stop = document.querySelector("#interrupt");
   const retry = document.querySelector("#reconnect");
+  const memoryToggle = document.querySelector("#memory-toggle");
+  const memory = document.querySelector("#memory-manager");
   const speech = document.querySelector("#speech-output");
   const voiceOption = document.querySelector("#voice-option");
   const voice = document.querySelector("#voice-select");
   const lock = document.querySelector("#scene-lock");
   const status = document.querySelector("#connection-status");
   const transcript = document.querySelector("#transcript");
-  const trace = document.querySelector("#live-trace");
-  const latency = document.querySelector("#timing-output");
-  const timings = new Map();
-  let rowNumber = 0;
+  const transcriptRow = document.querySelector("#transcript-row");
+  const history = document.querySelector("#conversation-history");
+  const replies = document.querySelector("#conversation-replies");
+  const transportStatus = document.querySelector("#transport-status");
+  const transportVersion = document.querySelector("#transport-version");
+  const transportVision = document.querySelector("#transport-vision");
+  const voiceAsr = document.querySelector("#voice-asr");
+  const voiceTts = document.querySelector("#voice-tts");
+  const voicePlayback = document.querySelector("#voice-playback");
+  const timeline = createTeacherTimeline(labels);
   let tts = false;
   let online = false;
   let voiceRequest = 0;
+  let changingVoice = false;
+
+  function syncControls() {
+    send.disabled = !online || changingVoice;
+    speech.disabled = !online || !tts || changingVoice;
+    voice.disabled = speech.disabled;
+    const playbackMode = speech.checked ? "语音与字幕" : "仅字幕";
+    if (voicePlayback.textContent !== playbackMode) voicePlayback.textContent = playbackMode;
+  }
+
+  async function changeVoice(value) {
+    const request = ++voiceRequest;
+    changingVoice = true;
+    syncControls();
+    try {
+      const enabled = await setVoice(value);
+      if (request === voiceRequest) speech.checked = Boolean(enabled);
+    } finally {
+      if (request === voiceRequest) {
+        changingVoice = false;
+        syncControls();
+      }
+    }
+  }
+
+  function setMemoryOpen(open) {
+    memory.hidden = !open;
+    memoryToggle.setAttribute("aria-expanded", String(open));
+  }
 
   document.querySelector("#conversation-form").addEventListener("submit", (event) => {
     event.preventDefault();
-    if (submit(input.value)) input.value = "";
+    if (changingVoice) return;
+    const value = input.value;
+    if (submit(value) && input.value === value) input.value = "";
   });
   stop.addEventListener("click", interrupt);
   retry.addEventListener("click", reconnect);
+  memoryToggle.addEventListener("click", () => setMemoryOpen(memory.hidden));
   speech.addEventListener("change", async () => {
-    const request = ++voiceRequest;
-    speech.disabled = true;
-    const enabled = await setVoice(speech.checked);
-    if (request !== voiceRequest) return;
-    speech.checked = enabled;
-    speech.disabled = !tts || !online;
+    await changeVoice(speech.checked);
   });
-  lock.addEventListener("change", () => setSceneLock(lock.checked));
   voice.addEventListener("change", () => setVoiceId(voice.value));
-
-  function append(data, label) {
-    const line = document.createElement("li");
-    Object.assign(line.dataset, data, { row: ++rowNumber });
-    line.textContent = label;
-    trace.append(line);
-    if (trace.children.length > 180) trace.firstElementChild.remove();
-  }
+  lock.addEventListener("change", () => {
+    setSceneLock(lock.checked);
+    timeline.config("scene.lock", lock.checked ? "场景已锁定" : "场景已解锁");
+  });
 
   return {
-    setup(bootstrap) {
+    timeline,
+    openMemory: () => setMemoryOpen(true),
+    setup(bootstrap, ambientEnabled) {
       tts = Boolean(bootstrap.features.tts);
-      speech.checked = lock.checked = false;
       voice.replaceChildren(...(bootstrap.voices ?? []).map(({ id, name }) => new Option(name, id)));
       if (bootstrap.voice) voice.value = bootstrap.voice;
       voiceOption.hidden = !tts || voice.options.length === 0;
+      speech.checked = false;
+      lock.checked = false;
+      memoryToggle.hidden = !bootstrap.features.memory;
+      setMemoryOpen(false);
+      history.hidden = true;
+      replies.replaceChildren();
+      transcript.textContent = "";
+      transcriptRow.hidden = true;
+      transportVersion.textContent = bootstrap.v === undefined ? "—" : `v${bootstrap.v}`;
+      transportVision.textContent = bootstrap.features.vision_revision ?? "—";
+      voiceAsr.textContent = bootstrap.features.asr ? "可用" : "未启用";
+      voiceTts.textContent = tts ? "可用" : "未启用";
       voiceRequest += 1;
-      timings.clear();
+      changingVoice = false;
+      syncControls();
+      timeline.setup(bootstrap, ambientEnabled);
     },
     connection(state, message) {
       online = state === "online";
       status.dataset.state = state;
-      status.textContent = message ?? (online ? "会话已连接" : "正在连接会话");
+      const text = message ?? (online ? "会话已连接" : "正在连接会话");
+      if (status.textContent !== text) status.textContent = text;
+      const transport = online ? `${location.protocol === "https:" ? "WSS" : "WS"} · ${text}` : text;
+      if (transportStatus.textContent !== transport) transportStatus.textContent = transport;
       retry.hidden = state !== "offline";
-      send.disabled = !online;
-      speech.disabled = !online || !tts;
-      voice.disabled = !online || !tts;
+      syncControls();
     },
     view(view, activeTurn) {
-      transcript.textContent = view.transcript ? "你的输入 · " + view.transcript : "";
-      transcript.hidden = !view.transcript;
+      const text = view.transcript || "";
+      if (transcript.textContent !== text) transcript.textContent = text;
+      transcriptRow.hidden = !text;
       stop.disabled = !view.connected || !activeTurn;
+      timeline.avatar(view);
+    },
+    reply(text) {
+      const line = document.createElement("li");
+      line.textContent = text;
+      replies.append(line);
+      history.hidden = false;
+      if (replies.children.length > 180) replies.firstElementChild.remove();
     },
     recoverDraft(texts) {
       if (texts.length) input.value = [...texts, input.value].filter(Boolean).join(" ").slice(0, input.maxLength);
-    },
-    event(direction, { type, turn_id, sentence_id, state, scene_id, audio_output, t_ms }, result) {
-      if (type === "reply.audio" && result === "handle") return;
-      const name = [direction, type, turn_id, state ?? scene_id, result].filter(Boolean).join(" · ");
-      append({
-        direction, type, turn: turn_id ?? "", sentence: sentence_id ?? "", state: state ?? "",
-        scene: scene_id ?? "", result: result ?? "", audio: audio_output ?? "", ms: t_ms ?? "",
-      }, name);
-    },
-    timing(mark) {
-      const record = timings.get(mark.turnId) ?? {};
-      record[mark.type] = mark;
-      timings.set(mark.turnId, record);
-      const audio = record["audio-stopped"];
-      const mouth = record["mouth-closed"];
-      if (!audio || !mouth) return;
-      timings.delete(mark.turnId);
-      const delta = Math.max(Math.abs(audio.tMs - mouth.frameStartMs), Math.abs(audio.tMs - mouth.tMs));
-      const gap = Math.round(delta * 10) / 10;
-      const accepted = audio.measured && gap <= 120;
-      latency.value = audio.measured ? `停声与闭口时差上界 ${gap} ms` : `停声与闭口估算 ${gap} ms`;
-      append({
-        type: "stop-timing", turn: mark.turnId, gapMs: gap, audioStopMs: audio.tMs,
-        mouthFirstFrameMs: mouth.frameStartMs, mouthFrameMs: mouth.tMs,
-        measured: audio.measured, accepted,
-      }, latency.value);
     },
   };
 }

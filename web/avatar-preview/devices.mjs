@@ -1,8 +1,10 @@
+import { toAffectObservation, V1_FRAME_KEYS } from "../../vision/runtime/emit.js";
+
 // 与 input.audio、startVision 共用同一个页面时钟，unavailable 的 t_ms 才能和
 // 其它事件直接相减（clock.js 只在模块加载时取一次原点）。
-import { nowMs } from "/wanghao/web/audio/clock.js";
-
-export function bindDevices(bootstrap, session, { startCapture, startVision, onVisionObservation }) {
+export function bindDevices(bootstrap, session, {
+  startCapture, startVision, onVisionObservation, onCameraState, nowMs = () => 0,
+}) {
   const microphone = document.querySelector("#microphone");
   const camera = document.querySelector("#camera");
   const status = document.querySelector("#device-status");
@@ -10,6 +12,7 @@ export function bindDevices(bootstrap, session, { startCapture, startVision, onV
   const listeners = new AbortController();
   const canCapture = bootstrap.features.asr && Boolean(startCapture);
   const canObserve = bootstrap.features.vision && Boolean(startVision) && Boolean(navigator.mediaDevices);
+  const affectEnabled = bootstrap.features.vision_revision >= 2;
   let microphoneRequest = 0;
   let cameraRequest = 0;
   let stopCapture;
@@ -32,7 +35,10 @@ export function bindDevices(bootstrap, session, { startCapture, startVision, onV
     // 一律不再上报，否则服务端会把 vision_at 重新置为可用、面板也会被回填。
     if (event.event !== "unavailable" && !camera.checked) return;
     if (event.event === "unavailable" && unavailable) return;
-    if (session.emit("vision.event", { ...event, seq: visionSeq++ })) {
+    const fields = affectEnabled ? event : Object.fromEntries(
+      Object.entries(event).filter(([key]) => V1_FRAME_KEYS.includes(key)),
+    );
+    if (session.emit("vision.event", { ...fields, seq: visionSeq++ })) {
       unavailable = event.event === "unavailable";
     }
   }
@@ -44,6 +50,7 @@ export function bindDevices(bootstrap, session, { startCapture, startVision, onV
 
   function announce(state, message = "") {
     video.dispatchEvent(new CustomEvent("camera-state", { detail: { state, message } }));
+    onCameraState?.(state, message);
   }
 
   // 权限/硬件问题与模型、CDN 问题要分开说，否则离线演示时会被误导去重装驱动。
@@ -118,7 +125,11 @@ export function bindDevices(bootstrap, session, { startCapture, startVision, onV
         const observation = { ...event, t_ms: Math.round(event.t_ms) };
         onVisionObservation?.(observation);
         observe(observation);
-      }, isCurrent);
+      }, isCurrent, (state) => {
+        if (isCurrent() && affectEnabled && state?.quality === "good" && state.affect) {
+          observe(toAffectObservation(state));
+        }
+      });
       if (request !== cameraRequest) return stop();
       stopVision = stop;
       announce("on");

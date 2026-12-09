@@ -40,7 +40,11 @@ test("张嘴+瞪眼+抬眉被判为惊讶", () => {
 test("tracker 只接受 good 质量，并按 4 Hz 节流", () => {
   const tracker = createEmotionTracker({ intervalMs: 250, smooth: 0, minScore: 0.4 });
   const face = blend([["mouthSmileLeft", 0.8], ["mouthSmileRight", 0.8]]);
-  assert.equal(tracker.update(face, 0, "low"), null);
+  // 新语义：low 仍产出过程量（供录制/证据），但不发标签
+  const low = tracker.update(face, 0, "low");
+  assert.ok(low, "low 质量应仍返回过程量");
+  assert.deepEqual(low.labels, []);
+  assert.equal(low.emit_model_result, false);
   const first = tracker.update(face, 0, "good");
   assert.equal(first.event, undefined);
   assert.equal(first.model_version, EMOTION_MODEL_VERSION);
@@ -55,9 +59,14 @@ test("没有 blendshape 或证据低于阈值时不产出 model_result", () => {
   const tracker = createEmotionTracker({ intervalMs: 0, smooth: 0, minScore: 0.99 });
   assert.equal(tracker.update(null, 0, "good"), null);
   assert.equal(tracker.update(blend([]), 0, "good"), null);
-  // 中等强度的笑：规则能算出来，但概率没到苛刻的 0.99，宁可不发。
+  // 中等强度的笑：规则能算出来，但概率没到苛刻的 0.99。
+  // 新语义：不发标签（labels 为空、emission_status=unknown），过程量仍然产出；
+  // 调用方见 labels 为空就不再 push model_result，所以"不产出 model_result"仍成立。
   const mild = blend([["mouthSmileLeft", 0.5], ["mouthSmileRight", 0.5]]);
-  assert.equal(tracker.update(mild, 0, "good"), null);
+  const result = tracker.update(mild, 0, "good");
+  assert.ok(result, "过程量应仍可产出");
+  assert.deepEqual(result.labels, []);
+  assert.equal(result.emission_status, "unknown");
 });
 
 test("标签 id 与训练侧 labels.json 的八类一致", () => {

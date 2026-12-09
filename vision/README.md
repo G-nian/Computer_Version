@@ -77,6 +77,9 @@ usable = (frame["quality"] == "good" and frame["confidence"] >= 0.5
 {"t_ms": 850, "event": "mouth_motion", "quality": "good", "confidence": 0.82}
 ```
 
+> **接口文档（双向接入）**：`vision/docs/integration.md`
+> —— 别人怎么接本系统、本系统怎么接别人的模型/契约/手势分析，以及"对方完成后改哪一行"。
+
 ## 30 秒跑起来
 
 ```powershell
@@ -86,6 +89,10 @@ usable = (frame["quality"] == "good" and frame["confidence"] >= 0.5
 ```
 
 不接摄像头时，点「送一条有效/低质/不可用样例」也能验页面接线——这就是周六要交的“两类样例”。
+
+页面是两栏：左边画面与操作，**右边是实时数据**（浏览器/设备、帧率、加载期校准结论、每帧判据含 `reasons`、
+加载阶段耗时、事件表）。右上角「清空数据」可把本次会话产生的记录清掉重来；摄像头仍在运行时只清显示、
+**保留 `seq`**（序号回退会被服务端当重复丢掉）。
 
 ### 队友 clone 之后怎么开（别双击 HTML）
 
@@ -177,7 +184,7 @@ cd ..
 
 - 10–15 FPS 可调的逐帧观察，亮度取样与画面质量三级（good / low / unavailable）。
 - 三条事件：`mouth_motion`（滞回 + 冷却，不刷屏）、`head_turn`（跨越阈值才发）、`unavailable`（宽限后只发一次，脸回来后重新计）。
-- `model_result` 通道：`pushModelResult()` 强制 `model_version` + 非空 `labels`，与 `contracts/events.v1.json` 对齐。
+- `model_result` 通道：运行时的 `pushModelResult()` 只推送有候选的分类。新版服务端也接受显式标记为 `unknown` 的空标签帧。
 - **Web Worker 推理**：`worker.classic.js` 是 classic worker（MediaPipe 用 `importScripts` 载 wasm，module worker 走不通），
   由 `node vision/tools/build_worker.mjs` 从 `signals.js` + `pipeline.js` + `worker.classic.body.js` 生成。
   改了这三个源文件后要重新生成；起不来会自动回退主线程。
@@ -190,6 +197,10 @@ cd ..
   `initialGaze`、`engageFromFirstTurn`），对应基线 §2。
 - **回视代理**（M3）：`eyeGaze()` 用虹膜相对眼框中心的偏移给出 -1..1 的方向代理（不是真实视点），
   `lookingAtCamera` 可作“看回镜头”的补充证据；不新增事件类型，只进调试快照。
+- **自适应静息基线**：不同人静息的 blendshape 差异很大（实测可达 0.1–0.2），所以起判点按最近 600 ms 的
+  25% 分位动态抬高（mouthRise 0.07，上限 mouthFloorMax 0.25）；不动时不再报 mouth_motion。
+- **unavailable 防抖**：人脸偶尔丢一两帧很常见，只有人脸稳定 ≥ aceStableMs(600ms) 才重新武装，
+  且两次上报至少间隔 unavailableCooldownMs(1500ms)。
 - **滑动窗口**（M5）：`windowMs` 默认 600 ms（落在基线 0.5–1 s 内），调试快照给 `window.mean` 与
   `window.activeRatio`，让“仍在续说”可解释；判定仍用 EMA + 连续帧消抖。
 - 与契约的自动校验链（Node 产帧 → Python 校验器）。
@@ -200,6 +211,137 @@ cd ..
 - 真实摄像头下的帧率/光照实测（需要展示机和 Chrome 158）。
 - 接郭子毅的 `vision/training/predict.py`：契约已定，等权重与标签表。
 - 24 段标注片段本身：属于实验素材，不在代码里。
+
+
+
+## 过程量字段（FR1 / FR2）
+
+`runtime/emotion.js` 通过 `createEmotionTracker` 输出以下过程量。
+
+| 字段 | 含义 | 来源 |
+| --- | --- | --- |
+| `regions` | 眉、眼、口鼻、下颌的均值与峰值 | 52 维 blendshape 聚合 |
+| `asym` | 眉、嘴、脸颊左右动作的绝对差 | 成对动作单元 |
+| `intensity` | 相对个人基线的动作强度，范围 0–1 | `features.js` |
+| `affect` | 效价、唤醒、置信度、来源、证据与一致性 | `affect.js` 根据动作估计 |
+| `events` | 抬眉、微笑、抿嘴、移开视线、点头、转头、眨眼等动作的起止与峰值 | `events.js` |
+| `blink` | 左右眨眼水平与是否单眼眨眼 | `features.js` |
+| `emission_status` | 分类结果状态，取 `ok` 或 `unknown` | tracker |
+
+事件持续达到阈值后才发布。效价与标签的比对结果保存在 `affect.consistency`，供调试使用。
+
+- 视觉契约第 2 版已在服务端启用。页面在 bootstrap 返回 `features.vision_revision >= 2` 时上报 `affect_state`，WebSocket 公共帧仍用 `v: 1`。
+- `toVisionFrame` 默认兼容旧服务端，字段集合为事件契约声明的字段排除 `EXTENDED_KEYS`，第 2 版可携带过程量与生命周期字段。
+- 服务端接受 `affect_state` 和显式声明 `emission_status="unknown"` 的空标签帧。当前 tracker 仅在有候选时推送分类，过程量使用独立回调。
+- `python tools/replay_contract.py --case visual-practice` 回放新版样例。跨语言验证步骤见[验收说明](docs/acceptance.md#1-视觉契约第-2-版已启用)。
+
+### 个人基线与条件漂移（第 2 步）
+
+- calibrate.js 在 1.5 s 窗口内对**好帧**的 52 维逐维取中位数，聚合成四区域后产出 aseline
+  （{frames, values, regions}），**只留内存、不落库**（文档 §0.4 隐私硬约束）；
+- emotion.setBaseline(baseline) 把它接到强度计算：同一帧在“静息就高”的人身上强度更低；
+- isDrifted(sample, calibration) 监测三类变化：光照（|Δ亮度|>35）、姿态（|Δyaw|>0.3）、
+  取景（脸占比掉一半）；
+- pipeline 在漂移连续 5 帧后**自动重采**：先保留旧基线，新基线到位再替换，
+  并通过 onCalibrationStale(reasons) 通知页面；
+- 手工重采：pipeline.finishCalibration() 可在摄像头关闭时提前结项。
+
+
+### 输出速率与分时调度（第 3 步）
+
+- **双速率**：过程量（regions/asym/intensity/affect/events/blink）按 emotionStateIntervalMs
+  （默认 83 ms ≈ 12 Hz）输出；标签（model_result）按 emotionIntervalMs（默认 250 ms = 4 Hz），
+  且默认 onlyOnChange，稳定时不重复发。
+- **分时调度已接入帧循环**（主线程与 Worker 两条路径）：
+  · 正常情况下**每帧全跑**（脸/姿态/手势），这是为了守住事件延迟 ≤300 ms；
+  · 单帧推理耗时连续超预算（默认约 1.3× 帧预算、连续 6 帧）才降级：
+    先按每 3 帧抽姿态，再把手势一起丢掉，**脸永远不丢**；
+  · 连续富余（30 帧低于 60% 预算）逐级恢复；
+  · onStats 带 level（0/1/2），页面可直接看到当前是否降级。
+- 说明：文档同时要求「姿态每 3–5 帧」和「事件 P95 ≤300 ms」。按 3 帧节奏，转头要连续两帧
+  才触发，延迟会超过 300 ms，所以把「抽帧」实现为**降级手段**而不是常态。
+
+## 性能基线回放台（第 5 步）
+
+`vision/tools/replay_metrics.mjs` 把一份帧序列跑完整流水线，直接给出文档 §3.5 的四个判定：
+
+| 指标 | 目标 | 现状（replay-demo 合成样例） |
+| --- | --- | --- |
+| 事件起止延迟 P95 | ≤300 ms | **249 ms**（P50 166 ms） |
+| 标签翻转率 | ≤1 次 / 2 s | **0.25** |
+| 静息后强度归零（口径 A） | ≤1500 ms | **4731 ms**（合成样例；真机 10.4 s）——已移交，见 docs/open-issues/baseline-drift.md |
+| stop 之后的输出 | 0 条 | **0** |
+
+用法：
+
+```powershell
+node vision/tools/make_demo_recording.mjs          # 生成合成样例（可选）
+node vision/tools/replay_metrics.mjs --input vision/tests/fixtures/replay-demo.jsonl
+```
+
+真实录像：用 `demo.html` 打开摄像头录制 → 关闭后点「**导出录像 JSONL**」（只含动作值，无画面），放进
+`vision/recordings/`（已 gitignore）即可复算，格式见 `vision/docs/recordings-format.md`。
+回放台同时支持 MediaPipe 原生的 `blendshapes` 形态，不需要改代码。
+
+
+### 页面内直接出基线报告（第 6 步）
+
+`demo.html` 把回放台搬进了页面，不需要命令行：
+
+1. 点「打开摄像头」——页面**自动开始记录**（12 Hz 过程量，含 52 维原值）；
+2. 点「关闭摄像头」——记录冻结，「生成基线报告」按钮亮起；
+3. 点「生成基线报告」——右侧「基线报告（本次会话）」出现四行判定表；
+4. 点「下载 .md」——得到可直接贴进文档/答辩的 Markdown。
+
+报告口径与命令行完全一致（共用 `vision/runtime/metrics.js`），四项分别是：
+事件起止延迟 P95、标签翻转率、静息归零、stop 之后的输出。
+
+### 唯一对外接口（给别人的模块）
+
+页面只留了一个入口，其他模块（手势、姿态、新模型）都从这里接，不再新增挂点：
+
+```js
+window.visionDemo = {
+  states,                    // 最近一次会话的过程量（已结束后是冻结的）
+  recording,                 // 当前正在记录的数组（摄像头开着时）
+  report(),                  // 直接拿指标对象（未结束时返回 null）
+  subscribe(handler),        // 订阅 12 Hz 过程量，返回取消函数
+};
+```
+
+示例：接一个手势模块时，在 `subscribe` 里读 `state.regions` / `state.values`，
+把新手势作为 `events` 追加即可，不需要改 `emotion.js`。
+
+## 表情分类器（可注入）
+
+现在默认是**规则版**：MediaPipe 的 52 个 blendshape → FER+ 八类，model_version=blendshape-au-v1。
+它只是把 model_result 链路跑通的占位实现，从不冒称训练模型。
+
+换成真实模型（郭子毅交付权重后）：
+
+`js
+// 1) 校验权重包（与 python 的 check-manifest 同规则）
+const report = validateBundle({ manifest, labels });   // emotion-model.js
+if (!report.ok) throw new Error(report.problems.join(；));
+
+// 2) 用调用方注入的 ort / session 造分类器
+const classifier = createOnnxClassifier({ manifest, labels, ort, session });
+
+// 3) 注入。注意真实模型依赖 ESM 运行时，只能跑主线程
+await startVision(video, onObservation, { useWorker: false, emotionClassifier: classifier });
+`
+
+三条硬约束：
+
+| 约束 | 原因 |
+| --- | --- |
+| 真实模型只能 useWorker: false | worker 是 classic 脚本（MediaPipe 需要 importScripts），不能动态 import ONNX 运行时 |
+| 预处理必须与 ision/training/common.py 一致 | 224×224 / bilinear / RGB / ÷255 / ImageNet mean-std；ision/tests/test_preprocess_parity.py 会跨语言比对，任一边改了都会 fail |
+| `label_version` | 视觉契约第 2 版可在 `model_result` 中携带，兼容旧服务端时由组帧器裁掉 |
+
+preprocess.js 提供 cropFaceTo224()（按脸框扩成正方形再缩放）与 	oNCHWTensor()（NCHW + 归一化），
+两者都是纯函数，可单独测试；没有 canvas 的环境会返回 
+ull 而不是抛错。
 
 ## 已知取舍
 

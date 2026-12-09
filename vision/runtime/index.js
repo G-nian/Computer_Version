@@ -16,6 +16,8 @@
  */
 
 import { createPipeline } from "./pipeline.js";
+import { eyeGaze, faceBox, headPose } from "./signals.js";
+import { createBudgetGovernor, createFrameScheduler } from "./scheduler.js";
 import { createEmotionTracker } from "./emotion.js";
 
 export const DEFAULT_OPTIONS = {
@@ -58,6 +60,11 @@ export const DEFAULT_OPTIONS = {
   calibrateMs: 1500,
   /** M2：校准完成回调，收到可见性/取景/侧脸/光照与建议 */
   onCalibration: null,
+  /** 条件漂移（光照/姿态/取景）触发重采时的回调，参数是原因数组 */
+  onCalibrationStale: null,
+  /** 漂移判定阈值与连续帧数（默认 |Δ亮度|>35、|Δyaw|>0.3、脸占比掉一半，连续 5 帧） */
+  driftThresholds: undefined,
+  driftFrames: 5,
   /** 每秒回调一次 {fps, processed, errors, elapsedMs}，用于记录实测帧率 */
   onStats: null,
   /** 统计上报间隔（毫秒） */
@@ -67,8 +74,15 @@ export const DEFAULT_OPTIONS = {
   emotion: true,
   /** 表情结果上限 4 Hz，避免 model_result 挤掉行为事件 */
   emotionIntervalMs: 250,
+  /** 过程量（区域/效价/事件）的输出频率：默认 12 Hz，落在 FR1 的 12–15 Hz 内 */
+  emotionStateIntervalMs: 83,
   /** 非中性标签低于该概率就不发，避免噪声被当成情绪 */
   emotionMinScore: 0.4,
+  /** 可注入的表情分类器（见 emotion-model.js）。null = 规则版。
+   *  真实模型依赖 ESM 运行时，只能跑主线程（useWorker:false）。 */
+  emotionClassifier: null,
+  /** 弱证据（emission_status=unknown）时的回调：不进 model_result，但可给调试面板/日志 */
+  onEmotion: null,
 };
 
 export async function startVision(videoElement, onObservation, options = {}) {
@@ -90,7 +104,7 @@ export async function startVision(videoElement, onObservation, options = {}) {
  * 实测帧率统计：processed 是"真正跑完推理的帧数"，不是 rAF 次数。
  * 基线要求记录 10–15 FPS 的实测值，以及 GPU/CPU delegate 的对比。
  */
-function createStats(config, clock) {
+function createStats(config, clock, levelOf = null) {
   const state = { processed: 0, errors: 0, last: clock(), startedAt: clock() };
   const timer = setInterval(() => {
     if (!config.onStats) return;
@@ -103,6 +117,7 @@ function createStats(config, clock) {
       elapsedMs: now - state.startedAt,
       delegate: config.delegate,
       useWorker: config.useWorker,
+      level: levelOf ? levelOf() : 0,
     });
     state.processed = 0;
     state.errors = 0;
@@ -130,15 +145,31 @@ async function startOnMainThread(videoElement, onObservation, config, clock) {
     onObservation,
     onDebug: config.onDebug,
     calibrateMs: config.calibrateMs,
-    onCalibration: config.onCalibration,
+    driftThresholds: config.driftThresholds,
+    driftFrames: config.driftFrames,
+    onCalibration: (result) => {
+      // 校准产出的 52 维基线直接喂给强度计算（只留内存）
+      emotion?.setBaseline(result?.baseline ?? null);
+      config.onCalibration?.(result);
+    },
+    onCalibrationStale: (reasons) => config.onCalibrationStale?.(reasons),
   });
-  const stats = createStats(config, clock);
+  // 分时调度：正常每帧全跑（保延迟），持续超预算才按先丢姿态、再丢手势降级
+  const scheduler = createFrameScheduler({ schedule: config.schedule });
+  const stats = createStats(config, clock, () => scheduler.level);
+  const governor = createBudgetGovernor({
+    budgetMs: config.budgetMs ?? (1000 / Math.max(6, config.fps)) * 1.3,
+    degradeAfter: config.degradeAfter ?? 6,
+    recoverAfter: config.recoverAfter ?? 30,
+  });
   // MediaPipe 的 blendshape 已经在 result 里，不再额外加载分类器；
   // 规则版只输出 model_result，不改变嘴部/转头事件。
   const emotion = config.emotion
     ? createEmotionTracker({
       intervalMs: config.emotionIntervalMs,
+      stateIntervalMs: config.emotionStateIntervalMs,
       minScore: config.emotionMinScore,
+      classifier: config.emotionClassifier,
     })
     : null;
   const probe = document.createElement("canvas");
@@ -174,7 +205,13 @@ async function startOnMainThread(videoElement, onObservation, config, clock) {
     if (now - lastInferMs < frameInterval) return;
     if (videoElement.readyState < 2 || !videoElement.videoWidth) return;
     try {
+      const inferStart = config.now();
       const result = landmarker.detectForVideo(videoElement, now);
+      // 用真实推理耗时驱动降级，而不是拍脑袋的帧率
+      const level = governor.sample(config.now() - inferStart);
+      while (scheduler.level < level) scheduler.degrade();
+      while (scheduler.level > level) scheduler.recover();
+      const plan = scheduler.plan();
       lastInferMs = now;
       stats.countFrame();
       const face = result?.faceLandmarks?.[0] ?? null;
@@ -183,14 +220,27 @@ async function startOnMainThread(videoElement, onObservation, config, clock) {
         landmarks: face,
         blendshapes: result?.faceBlendshapes ?? null,
         brightness: face ? estimateBrightness() : null,
+        plan,
       };
       if (config.onFrame) config.onFrame(frame, result);
       pipeline.feed(frame);
       if (emotion && frame.blendshapes) {
         // 质量门槛用同一帧的判据：低光/人脸太小/偏头时不发表情标签。
         const snapshot = pipeline.debug();
-        const model = emotion.update(frame.blendshapes, frame.t_ms, snapshot.quality);
-        if (model) pipeline.pushModelResult({ ...model, quality: snapshot.quality });
+        // 真实模型需要原图与脸框；规则版会忽略这两个字段。gaze/head 供 FR1 事件与过程量使用。
+        const extras = face
+          ? { source: videoElement, box: faceBox(face), gaze: eyeGaze(face), head: headPose(face), plan }
+          : {};
+        const model = emotion.update(frame.blendshapes, frame.t_ms, snapshot.quality, extras);
+        // 契约第 2 版允许 unknown 带空 labels。运行时只在有候选时推送分类，
+        // 过程量走独立的 onEmotion 回调。
+        if (model) {
+          // model_result 与 12 Hz 过程量是两条通道：前者按 4 Hz 变化发，后者每帧都给页面
+          if (model.emit_model_result && model.labels.length > 0) {
+            pipeline.pushModelResult({ ...model, quality: snapshot.quality });
+          }
+          config.onEmotion?.({ ...model, quality: snapshot.quality });
+        }
       }
     } catch (error) {
       // 单帧失败不终止循环：切后台/切设备时 MediaPipe 会短暂抛错
@@ -297,11 +347,15 @@ async function startWithWorker(videoElement, onObservation, config, clock) {
       config.onDebug?.(message.debug, null);
     } else if (message.type === "calibration") {
       config.onCalibration?.(message.result);
+    } else if (message.type === "state") {
+      // Worker 侧 12 Hz 过程量（页面录制/证据面板用）
+      config.onEmotion?.(message.state);
     } else if (message.type === "stage") {
       config.onStage?.(message.name, message.ms, message.totalMs);
     } else if (message.type === "tick") {
       inFlight = false;
       stats.countFrame();
+      workerLevel = typeof message.level === "number" ? message.level : workerLevel;
     } else if (message.type === "error") {
       stats.countError();
       config.onError?.(message.message);
@@ -321,11 +375,16 @@ async function startWithWorker(videoElement, onObservation, config, clock) {
       probeSize: config.probeSize,
       thresholds: config.thresholds,
       calibrateMs: config.calibrateMs,
+      driftThresholds: config.driftThresholds,
+      driftFrames: config.driftFrames,
       emotion: config.emotion,
       emotionIntervalMs: config.emotionIntervalMs,
+      emotionStateIntervalMs: config.emotionStateIntervalMs,
       emotionMinScore: config.emotionMinScore,
       // 只有页面要用调试面板时才让 Worker 每帧回传判据，避免无谓的消息量
       debug: Boolean(config.onDebug),
+      // 页面要录基线报告时，让 Worker 把 12 Hz 过程量也回传
+      stateStream: Boolean(config.onEmotion),
     },
   });
 

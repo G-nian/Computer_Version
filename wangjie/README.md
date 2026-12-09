@@ -91,6 +91,22 @@ node vision/tools/build_worker.mjs
 | 24 段对照的指标与格式 | 完成 | `evaluation/metrics.py` 可出四类指标；样例日志跑通 |
 | 文档 | 完成 | `wangjie/docs/` 三份 |
 
+| 表情分类器可注入（接郭子毅权重） | 进行中 | emotion-model.js 提供 validateBundle + createOnnxClassifier；preprocess.js 对齐训练规格并有跨语言测试；真实权重未到，ONNX 运行时由页面注入 |
+
+| FR1/FR2 过程量（区域/左右差/强度/事件/效价） | 进行中 | 第 1 步完成：emotion 拆 features/affect/events 三模块，返回值新增 regions/asym/intensity/affect/events/blink/emission_status；worker 已重生成 |
+
+| FR1 频率与调度 | 进行中 | 第 3 步：过程量 12 Hz、model_result 4 Hz 且只在变化时发；scheduler.js 提供脸/姿态/手势分时与“先丢姿态再丢手势”接口 |
+
+| 性能基线（翻转率/起止延迟） | 进行中 | 第 5 步：回放台 replay_metrics.mjs + 合成样例；demo 可录制 12 Hz 帧序列；等待 10 分钟真实录像复算 |
+
+| 基线报告进页面 | 完成 | 开摄像头即记录、关摄像头后可一键生成/下载 Markdown 报告；页面只留 `window.visionDemo` 一个对外接口 |
+
+| 双向接口层 | 完成 | `api.js` 声明三个插槽（模型/契约/分析）+ 门面 `createVisionSystem`；`docs/integration.md` 写明对方交付后改哪一行 |
+
+| 真实模型就绪演练 | 完成 | 假运行时跑通 224×224 NCHW 推理；`model_readiness.mjs` 一条命令列出还缺什么；两份夹具（fixture / 结构齐全）对照 |
+
+| §4.1-3 分时调度（真接入） | 完成 | 预算调节器驱动降级：正常每帧、超预算先丢姿态再丢手势，脸不丢；onStats.level 可观测 |
+
 ## 还没做完
 
 - **24 段标注对照**（W5/W7）：素材、标注流程、指标脚本都就绪，缺陈尧武集成层的

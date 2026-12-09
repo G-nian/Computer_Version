@@ -6,13 +6,21 @@
 // labels/model_version）按 contracts/events.v1.json 随 vision.event 上行。
 // 分类显示遵循公开分类阈值，对话用的弱候选不在这里显示为已判定。
 
+import { createAffectTrend } from "./affect-trend.mjs";
+
 const QUALITY_LABEL = { good: "好", low: "偏低", unavailable: "不可用" };
 // vision/training/labels.json 的八类面部表情标注。
 const LABEL_LABEL = {
   neutral: "中性", happiness: "高兴", surprise: "惊讶", sadness: "悲伤",
   anger: "愤怒", disgust: "厌恶", fear: "恐惧", contempt: "轻蔑",
 };
-const EVENT_LABEL = { mouth_motion: "嘴部动作", head_turn: "转头", model_result: "表情分类", unavailable: "不可用" };
+const EVENT_LABEL = {
+  mouth_motion: "嘴部动作", mouth_pause: "嘴部动作停顿", head_turn: "转头",
+  model_result: "表情分类", unavailable: "不可用", brow_flash: "抬眉", smile_onset: "微笑开始",
+  lip_press: "抿唇", gaze_aversion: "移开视线", nod: "点头", blink: "眨眼",
+};
+export const visionEventName = (event) => EVENT_LABEL[event] ?? event;
+export const visionQualityName = (quality) => QUALITY_LABEL[quality] ?? quality;
 const CLASSIFICATION_MIN_SCORE = 0.5;
 const CLASSIFICATION_TTL_MS = 1500;
 // 与 conversation/service.py 的权重同一套：面板上的效价/唤醒度与服务端弱线索一致。
@@ -65,15 +73,17 @@ function publicClassification(entry) {
         labels: entry.labels.map((item) => ({ label_id: item.label_id, score: item.score })) } : null;
 }
 
-export function createVisionPanel() {
+export function createVisionPanel({ onAffect = () => {} } = {}) {
   const panel = document.querySelector("#vision-panel");
   const summary = document.querySelector("#vision-summary");
   const frame = document.querySelector("#camera-frame");
   const placeholder = document.querySelector("#camera-placeholder");
   const metrics = document.querySelector("#vision-metrics");
+  const observations = document.querySelector("#vision-observations");
   const cv = document.querySelector("#vision-cv");
   const eventList = document.querySelector("#vision-events");
   const video = document.querySelector("#observation-video");
+  const trend = createAffectTrend();
 
   let camera = "off";
   let cameraMessage = "";
@@ -87,6 +97,9 @@ export function createVisionPanel() {
   let revokedMs = -1;
   let expiryTimer;
   let pending = false;
+  let directAffect;
+  let affectTimer;
+  let lastAffectMs = -1;
 
   const cells = new Map();
   const cvCells = new Map();
@@ -112,19 +125,23 @@ export function createVisionPanel() {
   }
 
   for (const [label, key] of [
-    ["识别事件", "event"], ["质量", "quality"], ["置信度", "confidence"],
+    ["情绪效价", "valence"], ["唤醒度", "arousal"], ["估计置信度", "affectConfidence"],
+    ["估计来源", "affectSource"], ["表情分类", "emotion"], ["质量", "quality"], ["检测帧率", "fps"],
+  ]) {
+    row(metrics, label, key, { meter: key === "arousal" });
+  }
+  for (const [label, key] of [
+    ["识别事件", "event"], ["事件置信度", "confidence"],
     ["人脸", "face"], ["画面占比", "ratio"], ["嘴部开合", "mouth"],
     ["头部偏转", "yaw"], ["视线", "gaze"], ["亮度", "brightness"],
-    ["表情分类", "emotion"], ["情绪效价", "valence"], ["唤醒度", "arousal"],
-    ["检测帧率", "fps"],
   ]) {
-    row(metrics, label, key, { meter: ["confidence", "mouth", "ratio", "arousal"].includes(key) });
+    row(observations ?? metrics, label, key, { meter: ["confidence", "mouth", "ratio"].includes(key) });
   }
   for (const [label, key] of [
     ["原始嘴部值", "raw"], ["平滑嘴部值", "smoothed"], ["嘴上阈值", "above"],
     ["跟踪帧数", "frames"], ["窗口内活动占比", "active"], ["人脸中心 X", "center"],
     ["视线 Y", "gazeY"], ["判定原因", "reasons"], ["画面校准", "calibration"],
-    ["分类标签", "labels"], ["模型版本", "model"], ["最近帧时间", "time"],
+    ["分类标签", "labels"], ["类别分布", "distribution"], ["模型版本", "model"], ["最近帧时间", "time"],
   ]) {
     const dt = document.createElement("dt");
     const dd = document.createElement("dd");
@@ -137,8 +154,8 @@ export function createVisionPanel() {
   function set(key, value, ratio) {
     const cell = cells.get(key);
     if (!cell) return;
-    if (cell.fill && ratio !== undefined) {
-      cell.fill.style.width = percent(ratio);
+    if (cell.fill) {
+      cell.fill.style.width = percent(Number.isFinite(ratio) ? ratio : 0);
       cell.text.textContent = value;
     } else {
       cell.dd.textContent = value;
@@ -180,13 +197,17 @@ export function createVisionPanel() {
     const current = camera === "on" && modelResult && performance.now() < modelResult.expiresAt
       ? modelResult : null;
     set("emotion", current ? `${current.name} · ${percent(current.score)}` : camera === "on" ? "未判定" : "—");
-    const affect = current ? affectOf(current.labels) : null;
+    const affect = directAffect?.value ?? (current ? affectOf(current.labels) : null);
     set("valence", affect
       ? `${affect.valence > 0 ? "+" : ""}${fixed(affect.valence, 2)} · ${
         affect.valence > 0.15 ? "偏积极" : affect.valence < -0.15 ? "偏消极" : "中性"}`
       : "—");
     set("arousal", affect ? percent(affect.arousal) : "—", affect?.arousal);
-    setCv("labels", current
+    set("affectConfidence", Number.isFinite(directAffect?.value.confidence)
+      ? percent(directAffect.value.confidence) : "—");
+    set("affectSource", directAffect?.value.source || (current && !directAffect ? "分类标签加权" : "—"));
+    setCv("labels", current?.name ?? "—");
+    setCv("distribution", current
       ? current.labels.map((item) => `${LABEL_LABEL[item.label_id] ?? item.label_id} ${percent(item.score)}`).join(" · ")
       : "—");
     setCv("model", current?.version ?? "—");
@@ -203,11 +224,7 @@ export function createVisionPanel() {
     const fresh = Boolean(observation) && performance.now() - observationAt < 1500;
     const showConfidence = fresh && observation.event !== "model_result";
     if (camera === "on" && snapshot) {
-      const event = fresh ? (EVENT_LABEL[observation.event] ?? observation.event) : "跟踪中";
-      const quality = QUALITY_LABEL[snapshot.quality] ?? snapshot.quality;
-      summary.textContent = snapshot.face
-        ? `${event} · 质量${quality}` + (showConfidence ? ` · 置信度${percent(observation.confidence)}` : "")
-        : "摄像头已开启，未检测到人脸";
+      summary.textContent = snapshot.face && snapshot.quality === "good" ? "摄像头已开启" : "暂时没看清";
     } else if (camera === "on") {
       summary.textContent = "摄像头已开启，正在启动人脸识别…";
     } else {
@@ -287,17 +304,45 @@ export function createVisionPanel() {
       stats = null;
       calibration = null;
       eventList.replaceChildren();
+      resetAffect();
+      lastAffectMs = -1;
+      trend.clear();
       summary.title = "";
     }
     schedule();
   }
   video.addEventListener("camera-state", ({ detail }) => setCamera(detail?.state, detail?.message));
 
+  function resetAffect() {
+    clearTimeout(affectTimer);
+    if (!directAffect) return;
+    directAffect = undefined;
+    onAffect(null);
+  }
+
   return {
     show(visible = true) {
       panel.hidden = !visible;
     },
     setCamera,
+    resetHistory() {
+      trend.clear({ all: true });
+    },
+    updateAffect(entry) {
+      if (camera !== "on" || !Number.isFinite(entry.t_ms) || entry.t_ms <= lastAffectMs) return;
+      lastAffectMs = entry.t_ms;
+      const value = entry.affect;
+      if (entry.quality !== "good" || !Number.isFinite(value?.valence) || !Number.isFinite(value.arousal)) {
+        resetAffect();
+      } else {
+        directAffect = { value };
+        trend.add(value.valence);
+        onAffect(value);
+        clearTimeout(affectTimer);
+        affectTimer = setTimeout(() => { resetAffect(); schedule(); }, CLASSIFICATION_TTL_MS);
+      }
+      schedule();
+    },
     updateDebug(snapshot) {
       // 关掉摄像头后仍可能有一条排队中的回调到达：此时一律不接收，
       // 否则会绕过上面的清空逻辑把旧帧写回面板。
@@ -305,6 +350,7 @@ export function createVisionPanel() {
       const capturedMs = Number.isFinite(snapshot.t_ms) ? Math.round(snapshot.t_ms) : null;
       if (!snapshot.face || snapshot.quality !== "good") {
         if (!revokeClassification(capturedMs)) return;
+        resetAffect();
       } else if (capturedMs !== null && capturedMs <= revokedMs) return;
       if (capturedMs === null || !Number.isFinite(debug?.t_ms) || capturedMs >= Math.round(debug.t_ms)) {
         debug = snapshot;
@@ -318,6 +364,7 @@ export function createVisionPanel() {
       if (capturedMs <= revokedMs) return;
       if (entry.event === "unavailable" || entry.quality !== "good") {
         if (!revokeClassification(capturedMs)) return;
+        resetAffect();
       } else if (entry.event === "model_result") {
         if (capturedMs <= latestModelMs) return;
         latestModelMs = capturedMs;

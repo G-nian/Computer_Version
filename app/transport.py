@@ -3,6 +3,7 @@
 from base64 import b64decode
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
+from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import partial
 import json
@@ -28,7 +29,7 @@ from conversation.turn_taking import (
     UtteranceBuffer,
     last_voice_at_from_media,
 )
-from tools.replay_contract import validate_message
+from tools.replay_contract import declared_fields, validate_message
 
 from .chat_memory import memory_event
 from .media import enqueue_audio, synthesize_reply
@@ -80,6 +81,31 @@ class LogicalSession:
         # 4 Hz 的表情结果会和行为事件抢位置：8 条只够 1–2 秒，留 24 条才能
         # 覆盖 12 秒窗口里的嘴部/转头证据。
         self.observations = deque(maxlen=24)
+        self.affect_state = None
+        self.affect_history = deque(maxlen=24)
+        self.affect_summary = None
+
+    def record_affect(self, state):
+        self.affect_state = state
+        self.affect_history.append(state)
+        affect = state["affect"]
+        summary = self.affect_summary
+        if summary is None:
+            self.affect_summary = {
+                "samples": 1, "start_ms": state["captured_ms"], "end_ms": state["captured_ms"],
+                "mean_valence": affect["valence"], "mean_arousal": affect["arousal"],
+            }
+            return
+        summary["samples"] += 1
+        summary["end_ms"] = state["captured_ms"]
+        for key in ("valence", "arousal"):
+            mean = "mean_" + key
+            summary[mean] += (affect[key] - summary[mean]) / summary["samples"]
+
+    def clear_live_vision(self):
+        self.vision_at = 0.0
+        self.affect_state = None
+        self.observations.clear()
 
     def stop_turn(self):
         if self.active is not None:
@@ -92,10 +118,16 @@ class LogicalSession:
 
     def context(self, turn_id, input_id=None):
         now = monotonic()
+        state = self.affect_state
+        if state is not None and now - state["at"] > _MODEL_RESULT_MAX_AGE_S:
+            self.affect_state = state = None
         return {
             "user_id": self.user_id, "session_id": self.id, "turn_id": turn_id,
             "input_id": input_id, "background": {}, "history": list(self.history),
             "turn_seq": self.turn_seq,
+            "affect_state": deepcopy(state),
+            "affect_history": deepcopy(list(self.affect_history)),
+            "affect_summary": dict(self.affect_summary) if self.affect_summary else None,
             # 分类线索比行为事件更易过时，使用更短的有效期。
             "observations": [dict(item) for item in self.observations
                              if now - item["at"] <= (
@@ -139,8 +171,7 @@ class SessionRegistry:
                 if session.owner is None and monotonic() - session.last_seen >= 1800:
                     return None
                 session.stop_turn()
-                session.vision_at = 0.0
-                session.observations.clear()
+                session.clear_live_vision()
                 session.owner = owner
             return session
 
@@ -600,6 +631,8 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
                 logical.vision_revoked_ms = captured_at
                 if logical.vision_motion_ms <= captured_at:
                     logical.vision_at = 0.0
+                if logical.affect_state is not None and logical.affect_state["captured_ms"] <= captured_at:
+                    logical.affect_state = None
                 # A camera loss can itself arrive after frames captured on a new
                 # camera run. Revoke only the observations on or before it.
                 newer = [item for item in logical.observations if item["captured_ms"] > captured_at]
@@ -607,17 +640,17 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
                 logical.observations.append(summary)
                 logical.observations.extend(newer)
                 return
+            optional = catalog["events"]["vision.event"]["optional"]
+            summary.update(declared_fields(frame, optional, catalog["types"]))
+            if event == "affect_state":
+                if not logical.affect_history or captured_at > logical.affect_history[-1]["captured_ms"]:
+                    logical.record_affect(summary)
+                return
             if event in {"mouth_motion", "head_turn"} and captured_at >= logical.vision_motion_ms:
                 logical.vision_motion_ms = captured_at
                 logical.vision_at = received_at if frame["confidence"] >= 0.5 else 0.0
             if event == "model_result":
                 logical.vision_model_ms = captured_at
-                summary["labels"] = [dict(item) for item in frame["labels"][:8]]
-                summary["model_version"] = frame["model_version"]
-                # 过程特征：原样落进观察值。这里也是重建点，少一个键下游就看不到。
-                for key in ("affect", "regions", "asym", "intensity", "events"):
-                    if key in frame:
-                        summary[key] = frame[key]
             logical.observations.append(summary)
 
     try:
@@ -674,8 +707,7 @@ def serve(ws, user_id, registry, catalog, logger, media, vision_enabled):
                 if logical.owner is owner:
                     logical.stop_turn()
                     logical.owner = None
-                    logical.vision_at = 0.0
-                    logical.observations.clear()
+                    logical.clear_live_vision()
                     logical.last_seen = monotonic()
             # A session that ends between the every-10 cadence must still
             # persist what it already said; a failure here is non-fatal.

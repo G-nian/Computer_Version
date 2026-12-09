@@ -1,5 +1,6 @@
 """T7: brief 默认、extended 显式，两种模式共用出口校验。"""
 import json
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -127,20 +128,17 @@ def test_assistant_sentences_merge_into_one_history_turn(sandbox):
 def test_provider_uses_a_larger_token_budget_only_for_extended():
     payloads = []
 
-    class Response:
+    class Response(BytesIO):
         def __init__(self):
-            self.body = json.dumps({"choices": [{"message": {"content": json.dumps(
+            super().__init__(json.dumps({"choices": [{"message": {"content": json.dumps(
                 {"intent": "listen", "voice_style": "gentle",
-                 "sentences": ["我在听。"], "memory_draft": None})}}]}).encode()
+                 "sentences": ["我在听。"], "memory_draft": None})}}]}).encode())
 
         def __enter__(self):
             return self
 
         def __exit__(self, *exc):
             return False
-
-        def read(self, _limit):
-            return self.body
 
     def transport(request, timeout=None):
         payloads.append(json.loads(request.data))
@@ -155,19 +153,16 @@ def test_provider_uses_a_larger_token_budget_only_for_extended():
 def test_extended_review_gets_the_extended_timeout():
     timeouts = []
 
-    class Response:
+    class Response(BytesIO):
         def __init__(self):
-            self.body = json.dumps({"choices": [{"message": {
-                "content": json.dumps({"allow": True})}}]}).encode()
+            super().__init__(json.dumps({"choices": [{"message": {
+                "content": json.dumps({"allow": True})}}]}).encode())
 
         def __enter__(self):
             return self
 
         def __exit__(self, *exc):
             return False
-
-        def read(self, _limit):
-            return self.body
 
     def transport(_request, timeout=None):
         timeouts.append(timeout)
@@ -179,4 +174,7 @@ def test_extended_review_gets_the_extended_timeout():
                  "sentences": ["我在听。"], "memory_draft": None}
     assert provider.review({"reply_mode": "extended"}, candidate) is True
     assert provider.review({"reply_mode": "brief"}, candidate) is True
-    assert timeouts == [55.0, 5.0]
+    # 传输层拿到的是截止时刻换算出的剩余秒数，只会略小于配置值。
+    assert len(timeouts) == 2
+    assert 54.9 < timeouts[0] <= 55.0
+    assert 4.9 < timeouts[1] <= 5.0

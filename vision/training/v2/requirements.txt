@@ -1,0 +1,6 @@
+# Separate from the old image trainer. Collection server uses only Python stdlib.
+# Tested versions are recorded in VERIFICATION.json. Install in a dedicated venv.
+numpy>=2.0,<3
+torch>=2.6,<3
+onnx>=1.17,<2
+onnxruntime>=1.20,<2

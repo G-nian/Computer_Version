@@ -12,6 +12,9 @@ import {
   mouthActivity,
 } from "../runtime/signals.js";
 
+/** 只统计"开始"事件：end 事件同样是 head_turn，但不该计入"转了几次" */
+const isHeadStart = (item) => Boolean(item) && item.event === "head_turn" && item.phase !== "end";
+
 /** 造一份"正面、居中、正常大小"的关键点，再按需要改个别点。 */
 function centeredFace(overrides = {}) {
   const points = Array.from({ length: 478 }, () => ({ x: 0.5, y: 0.5 }));
@@ -104,28 +107,33 @@ test("tracker：无人脸超过宽限期只报一次 unavailable，脸回来后�
   assert.equal(first.length, 1);
   assert.deepEqual(first[0], { t_ms: 400, event: "unavailable", quality: "unavailable", confidence: 0 });
 
-  // 人脸回来 → 再消失，应能再报一次
-  tracker.push({ t_ms: 1300, landmarks: centeredFace(), blendshapes: blend([["jawOpen", 0.1]]), brightness: 120 });
+  // 人脸回来且稳定 >= faceStableMs(600ms) → 再消失时才会重报
+  for (let t = 1300; t <= 2000; t += 100) {
+    tracker.push({ t_ms: t, landmarks: centeredFace(), blendshapes: blend([["jawOpen", 0.1]]), brightness: 120 });
+  }
   const again = [];
-  for (let t = 1400; t <= 2200; t += 100) {
+  for (let t = 2100; t <= 4200; t += 100) {
     const observation = tracker.push({ ...none, t_ms: t });
     if (observation) again.push(observation);
   }
-  assert.equal(again.length, 1, "重新离开视野后应再报一次");
+  assert.equal(again.length, 1, "人脸稳定回来后再离开，应重报一次");
 });
 
 test("tracker：转头只在跨越阈值时发一条", () => {
   const tracker = createSignalTracker();
   const base = { blendshapes: blend([["jawOpen", 0.005]]), brightness: 120 };
   const emitted = [];
-  for (let t = 0; t <= 600; t += 50) {
+  // 先正脸几帧建立"保持姿势"的参考，再转过去
+  for (let t = 0; t <= 150; t += 50) {
+    tracker.push({ ...base, landmarks: centeredFace(), t_ms: t });
+  }
+  for (let t = 200; t <= 600; t += 50) {
     const landmarks = centeredFace({ 1: { x: 0.62, y: 0.55 } });
     const observation = tracker.push({ ...base, landmarks, t_ms: t });
     if (observation) emitted.push(observation);
   }
-  assert.ok(emitted.length >= 1);
+  assert.equal(emitted.length, 1, `一次转头应发 1 条，实际 ${emitted.length}`);
   assert.equal(emitted[0].event, "head_turn");
-  assert.ok(emitted.every((item) => item.event === "head_turn"));
 });
 
 test("tracker：静默残余（jawOpen≈0.03）不应产生任何事件", () => {
@@ -240,6 +248,56 @@ test("tracker.debug 给出视线代理与滑窗口统计（M3/M5）", () => {
   assert.equal(third.window.frames, 1, JSON.stringify(third.window));
 });
 
+test("自适应基线：静息就有 0.15 的人，不动也不再报 mouth_motion", () => {
+  const tracker = createSignalTracker();
+  const base = { landmarks: centeredFace(), brightness: 130 };
+  const emitted = [];
+  for (let t = 0; t <= 3000; t += 80) {
+    const observation = tracker.push({ ...base, t_ms: t, blendshapes: blend([["jawOpen", 0.15]]) });
+    if (observation) emitted.push(observation);
+  }
+  assert.equal(emitted.length, 0, `静息 0.15 不该触发，实际 ${emitted.length} 条`);
+  const debug = tracker.debug();
+  assert.ok(debug.mouthFloor >= 0.1, `基线应被抬高，实际 ${debug.mouthFloor}`);
+  assert.ok(debug.mouthGateOn > 0.15, `起判点应高于静息，实际 ${debug.mouthGateOn}`);
+});
+
+test("自适应基线：抬高起判点后，正常说话仍然触发", () => {
+  const tracker = createSignalTracker();
+  const base = { landmarks: centeredFace(), brightness: 130 };
+  // 先静息 1.5 s 建立基线
+  for (let t = 0; t <= 1500; t += 80) {
+    tracker.push({ ...base, t_ms: t, blendshapes: blend([["jawOpen", 0.15]]) });
+  }
+  const emitted = [];
+  for (let t = 1600; t <= 2000; t += 80) {
+    const observation = tracker.push({ ...base, t_ms: t, blendshapes: blend([["jawOpen", 0.55]]) });
+    if (observation) emitted.push(observation);
+  }
+  assert.ok(emitted.length >= 1, "说话时应当触发");
+  assert.ok(emitted[0].confidence > 0.4);
+});
+
+test("unavailable 抖动抑制：人脸反复闪断只报一次", () => {
+  const tracker = createSignalTracker();
+  const face = { landmarks: centeredFace(), blendshapes: blend([["jawOpen", 0.02]]), brightness: 130 };
+  const none = { landmarks: null, blendshapes: null, brightness: null };
+  const emitted = [];
+  const push = (t, frame) => {
+    const observation = tracker.push({ ...frame, t_ms: t });
+    if (observation) emitted.push(observation);
+  };
+
+  for (let t = 0; t <= 1000; t += 100) push(t, face); // 稳定有脸
+  for (let t = 1100; t <= 2400; t += 100) push(t, none); // 丢掉 → 报一次
+  push(2500, face); // 短暂回来 100ms（不足 faceStableMs）
+  push(2600, none);
+  for (let t = 2700; t <= 6000; t += 100) push(t, none); // 再次丢掉，但被冷却挡住
+
+  const unavailables = emitted.filter((item) => item.event === "unavailable");
+  assert.equal(unavailables.length, 1, `应只报 1 次，实际 ${unavailables.length} 次`);
+});
+
 test("tracker.pushModelResult 强制 model_version 与非空 labels", () => {
   const tracker = createSignalTracker();
   assert.throws(() => tracker.pushModelResult({ t_ms: 10, labels: [], model_version: "v1" }));
@@ -252,6 +310,110 @@ test("tracker.pushModelResult 强制 model_version 与非空 labels", () => {
   });
   assert.equal(observation.event, "model_result");
   assert.equal(observation.model_version, "face8-v2@sha256:abc");
+  // main 上的实现保留原始分数（不再四舍五入到 3 位）
   assert.deepEqual(observation.labels, [{ label_id: "smile", score: 0.9123 }]);
   assert.equal(observation.confidence, 0.9123);
+});
+
+test("个人偏航基线：天生偏头的人不再被误判成转头", () => {
+  const shifted = centeredFace();
+  shifted[1] = { x: 0.62, y: 0.55 };
+  const yaw = headPose(shifted).yaw;
+  assert.ok(Math.abs(yaw) > DEFAULT_THRESHOLDS.yawOn, "测试用的脸应确实超过阈值");
+
+  // 无基线：判 low，并在连续两帧后报 head_turn
+  const raw = createSignalTracker();
+  const base = { landmarks: shifted, blendshapes: blend([["jawOpen", 0.02]]), brightness: 130 };
+  raw.push({ ...base, t_ms: 0 });
+  assert.equal(raw.debug().quality, "low", "未校准时正脸也会被判偏头");
+
+  // 有基线：质量回到 good，且不报 head_turn
+  const tuned = createSignalTracker();
+  tuned.setYawBaseline(yaw);
+  const emitted = [];
+  for (let t = 0; t <= 2000; t += 80) {
+    const observation = tuned.push({ ...base, t_ms: t });
+    if (observation) emitted.push(observation);
+  }
+  assert.equal(tuned.debug().quality, "good", "设基线后应为 good");
+  assert.equal(emitted.filter((item) => isHeadStart(item)).length, 0, "不该再报转头");
+});
+
+test("转头：小幅单帧尖峰要两帧才触发，大幅快速转头一帧就触发", () => {
+  // 小幅：偏移刚过起判（0.16），单帧不算，连续两帧才算
+  const small = centeredFace({ 1: { x: 0.522, y: 0.55 } });
+  const smallTracker = createSignalTracker();
+  const base = { blendshapes: blend([["jawOpen", 0.02]]), brightness: 130 };
+  for (let t = 0; t <= 150; t += 50) {
+    smallTracker.push({ ...base, landmarks: centeredFace(), t_ms: t });
+  }
+  assert.equal(smallTracker.push({ ...base, landmarks: small, t_ms: 200 }), null, "单帧小幅不算转头");
+  assert.equal(smallTracker.push({ ...base, landmarks: small, t_ms: 280 })?.event, "head_turn");
+
+  // 大幅快速：一帧就够（角速度兜底）
+  const fast = centeredFace({ 1: { x: 0.62, y: 0.55 } });
+  const fastTracker = createSignalTracker();
+  for (let t = 0; t <= 150; t += 50) {
+    fastTracker.push({ ...base, landmarks: centeredFace(), t_ms: t });
+  }
+  assert.equal(fastTracker.push({ ...base, landmarks: fast, t_ms: 200 })?.event, "head_turn", "快速转头应立刻触发");
+});
+
+test("转头：一直偏着头也只在跨越时发一条，不再按冷却刷屏", () => {
+  const shifted = centeredFace({ 1: { x: 0.62, y: 0.55 } });
+  const base = { blendshapes: blend([["jawOpen", 0.02]]), brightness: 130 };
+  const tracker = createSignalTracker();
+  for (let t = 0; t <= 150; t += 50) {
+    tracker.push({ ...base, landmarks: centeredFace(), t_ms: t });
+  }
+  const emitted = [];
+  for (let t = 200; t <= 3000; t += 80) {
+    const observation = tracker.push({ ...base, landmarks: shifted, t_ms: t });
+    if (isHeadStart(observation)) emitted.push(observation);
+  }
+  assert.equal(emitted.length, 1, `持续偏头 3 秒应只发 1 条，实际 ${emitted.length} 条`);
+});
+
+test("转头两下：左转一次、右转一次，应各发一条", () => {
+  const at = (noseX) => centeredFace({ 1: { x: noseX, y: 0.55 } });
+  const tracker = createSignalTracker();
+  const feed = (noseX, t) => tracker.push({
+    t_ms: t,
+    landmarks: at(noseX),
+    blendshapes: blend([["jawOpen", 0.02]]),
+    brightness: 130,
+  });
+  const emitted = [];
+  const run = (noseX, from, to) => {
+    for (let t = from; t <= to; t += 80) {
+      const observation = feed(noseX, t);
+      if (isHeadStart(observation)) emitted.push(t);
+    }
+  };
+  run(0.5, 0, 160);    // 正脸打底
+  run(0.62, 240, 560); // 向右转
+  run(0.5, 640, 800);  // 回正
+  run(0.38, 880, 1200); // 向左转
+  assert.equal(emitted.length, 2, "应发 2 条，实际 " + emitted.length + " 条：" + emitted);
+});
+
+test("连续左右扫头：每换一次向都要记一条，不需要停下来", () => {
+  const at = (noseX) => centeredFace({ 1: { x: noseX, y: 0.55 } });
+  const tracker = createSignalTracker();
+  const base = { blendshapes: blend([["jawOpen", 0.02]]), brightness: 130 };
+  const emitted = [];
+
+  // 模拟连续扫动：每次经过 2–3 帧到达另一侧，中间不停顿
+  const path = [0.5, 0.56, 0.62, 0.68, 0.62, 0.56, 0.5, 0.44, 0.38, 0.32, 0.38, 0.44, 0.5, 0.56, 0.62, 0.68];
+  let t = 0;
+  for (let round = 0; round < 2; round += 1) {
+    for (const noseX of path) {
+      const observation = tracker.push({ ...base, landmarks: at(noseX), t_ms: t });
+      if (isHeadStart(observation)) emitted.push({ t, noseX });
+      t += 80;
+    }
+  }
+
+  // 两轮扫动 = 至少 4 次换向，应各记一条（允许边界少一条，但不能只有 1 条）
+  assert.ok(emitted.length >= 3, "连续扫头应每换向记一条，实际 " + emitted.length + " 条：" + JSON.stringify(emitted));
 });

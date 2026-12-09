@@ -47,10 +47,11 @@ test("waiting and ready do not cancel either", (t) => {
   assert.deepEqual(stopCalls, []);
 });
 
-test("only a new preparing turn supersedes old audio", (t) => {
-  // 只有启用语音时旧句才会留在播放队列里，测试才真的覆盖“顶掉旧音频”。
+test("only a new preparing turn supersedes old audio", async (t) => {
+  // features.tts 只是能力声明；要真正启用语音输出，旧句才会留在播放队列里。
   const { session, event, startReply, stopCalls, view } = setup({ tts: true });
   t.after(() => session.dispose());
+  await session.setVoice(true);
   startReply("T1");
   event("turn.state", { turn_id: "T2", state: "preparing", reason: "voice_input" });
   assert.deepEqual(stopCalls, ["T1"]);

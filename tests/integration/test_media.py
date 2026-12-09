@@ -86,6 +86,17 @@ def test_lab_backend_needs_no_cloud_credentials(monkeypatch):
     assert m.cloud_voice(None) == "B"
 
 
+def test_contract_accepts_lab_output_rate():
+    import json
+    from pathlib import Path
+
+    catalog = json.loads(
+        (Path(__file__).resolve().parents[2] / "contracts/events.v1.json").read_text(encoding="utf-8")
+    )
+    # 实验室 IndexTTS 原生 22050 Hz；契约若丢掉它，前端会静默无声。
+    assert 22050 in catalog["types"]["output_rate"]["enum"]
+
+
 def test_index_tts_sample_rate_is_accepted():
     emitted = []
 

@@ -4,6 +4,14 @@
   "voice_styles": ["neutral", "gentle", "practice", "check_in"],
   "max_sentences": 3,
   "max_chars_per_sentence": 60,
+  "max_total_chars": 180,
+  "extended": {
+    "min_sentences": 6,
+    "max_sentences": 12,
+    "max_chars_per_sentence": 90,
+    "min_total_chars": 300,
+    "max_total_chars": 600
+  },
   "max_clarifications": 1,
   "priorities": ["server_policy", "current_user", "authorized_background", "observations"],
   "checks": ["diagnosis", "medication", "unsupported_agreement", "third_party_motive", "fabricated_memory", "ignored_correction", "unavailable_capability", "immediate_danger", "turn_cancelled"],

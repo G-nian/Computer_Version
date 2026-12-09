@@ -191,7 +191,9 @@ export function mount(bootstrap, send, {
     if (event.type === "turn.state" && !view.cancelled.has(turn)) {
       if (event.state === "speaking") {
         if (turn === view.turn) speakingExpression = event.expression;
-      } else if (event.state !== "interrupted" && turn !== view.turn) {
+      } else if (event.state === "preparing" && turn !== view.turn) {
+        // 只有“新一轮开始生成”才允许顶掉旧回合；listening/waiting/ready/closing
+        // 可能是同一段话或用户刚开口，绝不能因此取消正在播放的回复。
         if (head()?.turn === view.turn) cancelTurn(view.turn, "next_turn", false);
         speakingExpression = undefined;
         view.notice = "";

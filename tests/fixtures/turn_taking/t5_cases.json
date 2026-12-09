@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "description": "T5 deterministic long-monologue replay: one logical utterance commits once; backchannel and assistant echo do not create a turn. Segment arrival is 300 ms after its last voiced sample, matching a streaming final, so trailing endpoint silence is never counted as speech.",
+  "cases": [
+    {
+      "id": "monologue-3min",
+      "description": "3 分钟连续独白被 ASR 切成 9 段，只提交一次。",
+      "tail_ms": 3500,
+      "events": [
+        {"at_ms": 19800, "kind": "speech", "input_id": "A1", "text": "我先说说这周的事。", "voiced_ms": 19500, "onset_t_ms": 0, "last_voice_t_ms": 19500, "end_t_ms": 19800},
+        {"at_ms": 39800, "kind": "speech", "input_id": "A2", "text": "周一开会开到很晚。", "voiced_ms": 19500, "onset_t_ms": 20000, "last_voice_t_ms": 39500, "end_t_ms": 39800},
+        {"at_ms": 59800, "kind": "speech", "input_id": "A3", "text": "周二又改了一版方案。", "voiced_ms": 19500, "onset_t_ms": 40000, "last_voice_t_ms": 59500, "end_t_ms": 59800},
+        {"at_ms": 79800, "kind": "speech", "input_id": "A4", "text": "周三我本来想早点睡。", "voiced_ms": 19500, "onset_t_ms": 60000, "last_voice_t_ms": 79500, "end_t_ms": 79800},
+        {"at_ms": 99800, "kind": "speech", "input_id": "A5", "text": "结果脑子里一直在转。", "voiced_ms": 19500, "onset_t_ms": 80000, "last_voice_t_ms": 99500, "end_t_ms": 99800},
+        {"at_ms": 119800, "kind": "speech", "input_id": "A6", "text": "周四早上起来特别累。", "voiced_ms": 19500, "onset_t_ms": 100000, "last_voice_t_ms": 119500, "end_t_ms": 119800},
+        {"at_ms": 139800, "kind": "speech", "input_id": "A7", "text": "我知道该休息，但是停不下来。", "voiced_ms": 19500, "onset_t_ms": 120000, "last_voice_t_ms": 139500, "end_t_ms": 139800},
+        {"at_ms": 159800, "kind": "speech", "input_id": "A8", "text": "周五还要准备答辩。", "voiced_ms": 19500, "onset_t_ms": 140000, "last_voice_t_ms": 159500, "end_t_ms": 159800},
+        {"at_ms": 179800, "kind": "speech", "input_id": "A9", "text": "我真的有点撑不住了。", "voiced_ms": 19500, "onset_t_ms": 160000, "last_voice_t_ms": 179500, "end_t_ms": 179800}
+      ],
+      "expected": {"commits": 1, "text_contains": ["我先说说", "周一开会", "撑不住"], "text_excludes": [], "max_eot_ms": 2700}
+    },
+    {
+      "id": "pauses-while-thinking",
+      "description": "边说边想，700 ms 左右停顿不应被切成多轮。",
+      "tail_ms": 3500,
+      "events": [
+        {"at_ms": 12500, "kind": "speech", "input_id": "B1", "text": "我想想怎么说。", "voiced_ms": 12000, "onset_t_ms": 0, "last_voice_t_ms": 12000, "end_t_ms": 12500},
+        {"at_ms": 28200, "kind": "speech", "input_id": "B2", "text": "其实最近换了个项目。", "voiced_ms": 15000, "onset_t_ms": 12700, "last_voice_t_ms": 27700, "end_t_ms": 28200},
+        {"at_ms": 44900, "kind": "speech", "input_id": "B3", "text": "节奏比以前快很多。", "voiced_ms": 16000, "onset_t_ms": 28400, "last_voice_t_ms": 44400, "end_t_ms": 44900},
+        {"at_ms": 62600, "kind": "speech", "input_id": "B4", "text": "我还在适应。", "voiced_ms": 17000, "onset_t_ms": 45100, "last_voice_t_ms": 62100, "end_t_ms": 62600}
+      ],
+      "expected": {"commits": 1, "text_contains": ["我想想", "适应"], "text_excludes": [], "max_eot_ms": 2700}
+    },
+    {
+      "id": "explicit-end",
+      "description": "用户说“我说完了”时立即提交，不再等 hold。",
+      "tail_ms": 500,
+      "events": [
+        {"at_ms": 7500, "kind": "speech", "input_id": "C1", "text": "我最近老是睡不好，", "voiced_ms": 7000, "onset_t_ms": 0, "last_voice_t_ms": 7000, "end_t_ms": 7500},
+        {"at_ms": 11500, "kind": "speech", "input_id": "C2", "text": "我说完了。", "voiced_ms": 3000, "onset_t_ms": 8000, "last_voice_t_ms": 11000, "end_t_ms": 11500}
+      ],
+      "expected": {"commits": 1, "text_contains": ["睡不好", "我说完了"], "text_excludes": [], "max_eot_ms": 600}
+    },
+    {
+      "id": "explicit-end-then-continues",
+      "description": "“我说完了”立即收束这一轮；随后再说的话算新的一轮，不能被并回去。",
+      "tail_ms": 500,
+      "events": [
+        {"at_ms": 7500, "kind": "speech", "input_id": "C3", "text": "我最近老是睡不好，", "voiced_ms": 7000, "onset_t_ms": 0, "last_voice_t_ms": 7000, "end_t_ms": 7500},
+        {"at_ms": 11500, "kind": "speech", "input_id": "C4", "text": "我说完了。", "voiced_ms": 3000, "onset_t_ms": 8000, "last_voice_t_ms": 11000, "end_t_ms": 11500},
+        {"at_ms": 15000, "kind": "speech", "input_id": "C5", "text": "哦还有一件事。", "voiced_ms": 2500, "onset_t_ms": 11800, "last_voice_t_ms": 14500, "end_t_ms": 15000}
+      ],
+      "expected": {"commits": 2, "text_contains": ["我说完了", "还有一件事"], "text_excludes": [], "max_eot_ms": 900}
+    },
+    {
+      "id": "backchannel-does-not-split",
+      "description": "“嗯”只是回接词，既不开始新回合，也不进入用户原话。",
+      "tail_ms": 3500,
+      "events": [
+        {"at_ms": 11500, "kind": "speech", "input_id": "D1", "text": "我想说说答辩的事，", "voiced_ms": 11000, "onset_t_ms": 0, "last_voice_t_ms": 11000, "end_t_ms": 11500},
+        {"at_ms": 11600, "kind": "backchannel", "text": "嗯"},
+        {"at_ms": 21300, "kind": "speech", "input_id": "D2", "text": "我有点担心开场。", "voiced_ms": 9000, "onset_t_ms": 11800, "last_voice_t_ms": 20800, "end_t_ms": 21300}
+      ],
+      "expected": {"commits": 1, "text_contains": ["答辩", "开场"], "text_excludes": ["嗯"], "max_eot_ms": 2700}
+    },
+    {
+      "id": "assistant-echo-only",
+      "description": "外放回声只匹配当前播放句，不能开启用户回合。",
+      "tail_ms": 3500,
+      "events": [
+        {"at_ms": 3000, "kind": "echo", "text": "我在听，你愿意多说一点吗？"}
+      ],
+      "expected": {"commits": 0, "text_contains": [], "text_excludes": [], "max_eot_ms": 0}
+    },
+    {
+      "id": "two-utterances",
+      "description": "第一段说完并静默超过 hold 后，第二段开启新的逻辑回合。",
+      "tail_ms": 3500,
+      "events": [
+        {"at_ms": 11500, "kind": "speech", "input_id": "E1", "text": "今天工作有点累。", "voiced_ms": 11000, "onset_t_ms": 0, "last_voice_t_ms": 11000, "end_t_ms": 11500},
+        {"at_ms": 25500, "kind": "speech", "input_id": "E2", "text": "但是又睡不着。", "voiced_ms": 5000, "onset_t_ms": 20000, "last_voice_t_ms": 25000, "end_t_ms": 25500}
+      ],
+      "expected": {"commits": 2, "text_contains": ["工作", "睡不着"], "text_excludes": [], "max_eot_ms": 2700}
+    }
+  ]
+}

@@ -48,6 +48,13 @@ SAMPLE_RATE = 22050
 # 避免上层已经按偏好降速后又被悄悄放大。
 BASE_SPEECH_RATE = 1.05
 
+# 2026-12-09 试听定稿：小卡的 LoRA 模型本身偏快。服务端对 01 还会再乘固定
+# ×1.2，这里再给小卡一个音色内时长系数，使常速（speech_rate=1.0）的最终
+# duration_factor = 1.30 —— 用户在六档试听里选定的速度，约 4.6 字/秒，
+# 接近红红的 4.7，明显低于原来线上 01 的约 5.3–6.9 字/秒。
+# 只作用于 01，红红和小U 的语速语义不变。
+VOICE_DURATION_SCALE = {"01": 1.1375}
+
 # 三个音色与人设一一对应，和云端版本同名，页面换音色时只传 id。
 VOICES = {"B": "红红", "01": "小卡", "13": "小U"}
 
@@ -162,6 +169,7 @@ def _request(text: str, voice_style: str, voice: str | None,
         emo, emo_alpha = None, 1.0
     # IndexTTS 的 duration_factor 是时长倍数：<1 更快。用户语速 >1 时应缩短时长。
     factor = 1.0 / max(0.5, min(2.0, speech_rate * BASE_SPEECH_RATE))
+    factor = min(2.0, factor * VOICE_DURATION_SCALE.get(voice or "B", 1.0))
     payload = {
         "text": text,
         "voice": voice or "B",

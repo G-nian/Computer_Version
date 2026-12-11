@@ -106,7 +106,7 @@ ONNX 导出固定 opset 17，并用 ONNX Runtime CPU 对随机输入和均值输
 
 ## 12 类 → family 映射与未知类降权
 
-`labels.v2.json` 的每个 label 自带 `family`（resting / positive / tension / orienting），`label-policy.v1.json` 只放策略常量：未知 `label_id` 按 0.5 降权**保留**、不整包丢弃；输出包固定 `volatile` / `ttl_ms=1500`；任何写入 memory / facts / profile / archive / summary 的调用直接报错。
+`labels.v2.json` 的每个 label 自带 `family`（resting / positive / tension / orienting），`label-policy.v1.json` 只放策略常量：未知 `label_id` 按 0.5 降权**保留**、不整包丢弃；同一 label_id 只留最高分；超长截断优先保已知类；输出包固定 `volatile` / `ttl_ms=1500`；`apply(..., sink=...)` 对 `memory` / `facts` / `profile` / `archive` / `summary` 五个显式 sink 名称直接报错（不是通用写入护栏）。
 
 ```powershell
 python -m vision.training.v2.label_policy validate
@@ -115,7 +115,7 @@ python -m pytest -q vision/training/v2/test_label_policy.py
 node --test vision/training/v2/label_policy.test.mjs
 ```
 
-2026-12-10 实测：`validate` 12 类 / 4 family 一致，`replay` 17 例全过，`pytest` 10 passed，`node` 5 pass。family 只是工程分组，不产出准确率，也不代表已经接入实时链路；完整说明见 [`../labels-v2-family-map.md`](../labels-v2-family-map.md)。
+2026-12-10 实测：`validate` 12 类 / 4 family 一致，`replay` 19 例全过，`pytest` 15 passed，`node` 9 pass。family 只是工程分组，不产出准确率，也不代表已经接入实时链路；完整说明见 [`../labels-v2-family-map.md`](../labels-v2-family-map.md)。
 
 ## 给王杰、陈尧武的交接
 

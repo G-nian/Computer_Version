@@ -34,7 +34,7 @@
 
 ## 4. 输出契约（弱线索包）
 
-`apply()` / `applyLabelPolicy()` 返回固定字段，多一个字段都会被 `validate_payload()` 拒绝：
+`apply()` / `applyLabelPolicy()` 返回固定字段，多一个字段都会被 `validate_payload()`（Python）或 `validatePayload()`（JS）拒绝：
 
 ```json
 {
@@ -58,9 +58,9 @@
 
 ## 5. 不写入用户事实库
 
-`apply(..., sink=...)` 对 `memory` / `facts` / `profile` / `archive` / `summary` 这五类 sink 直接抛 `ValueError`；`privacy.forbidden_sinks` 是唯一清单。测试 `test_fact_sinks_are_refused` 与 `test_payload_is_volatile_and_whitelisted` 锁住这条：任何把标签或置信度写进档案/记忆/摘要的调用都会在提交前失败，而不是等到审计。
+`apply(..., sink=...)` / `applyLabelPolicy(..., {sink})` 对 `memory` / `facts` / `profile` / `archive` / `summary` 这五类**显式 sink 名称**（去空格、转小写后精确匹配）直接抛错；`privacy.forbidden_sinks` 是唯一清单。测试 `test_fact_sinks_are_refused` 与 `test_payload_is_volatile_and_whitelisted` 锁住这条。
 
-注意：这条护栏只管“从本模块流出的弱线索包”。真正的写入路径在 `app/` 与 `conversation/`，由陈尧武与施孔烨的模块负责；本 PR 不改那两处。
+口径说明（评审提出后收窄）：这只是“按名称拒绝五类已知 sink”，**不是**一个能识别任意写入路径的通用护栏；`facts_store`、`user_memory` 这类没在清单里的名字不会被拦。真正的写入路径在 `app/` 与 `conversation/`，由陈尧武与施孔烨的模块负责，本 PR 不改那两处。
 
 ## 6. 怎么跑
 
@@ -80,17 +80,17 @@ python -m pytest -q vision/training/v2/test_label_policy.py
 node --test vision/training/v2/label_policy.test.mjs
 ```
 
-2026-12-10 的实测结果（Windows 11、Python 3.12.10、Node 22）：
+2026-12-10 的实测结果（Windows 10 10.0.19044、Python 3.12.10、Node v26.13.1）：
 
 ```
 validate -> {"ok": true, "labels": 12, "families": 4,
              "per_family": {"resting": 1, "positive": 2, "tension": 6, "orienting": 3}}
-replay   -> passed True, cases 17
-pytest   -> 10 passed
-node     -> 5 pass / 0 fail
+replay   -> passed True, cases 19
+pytest   -> 15 passed
+node     -> 9 pass / 0 fail
 ```
 
-回放样例是人写的测试分值，不是模型输出，也不代表任何准确率；它只验证映射与未知类策略的行为。
+回放样例是人写的测试分值，不是模型输出，也不代表任何准确率；它只验证映射与未知类策略的行为。真实的模型输出、macro-F1 / UAR / 混淆矩阵仍待补，见 §7。
 
 ## 7. 已知限制
 
@@ -98,3 +98,5 @@ node     -> 5 pass / 0 fail
 2. **12 类模型本身还没有真实对话情绪基线**：family 映射不改变这一点，macro-F1 / UAR 仍然必须报告，不能隐藏失败类。
 3. **`0.5` 的未知类权重是工程取舍**，没有用数据调过；如果后续有真实未知类样本，应按同一套回放重新评估并记录。
 4. **family 分数是截断到 1 的累加**，只用于粗粒度对照，不是概率，也不做校准。
+5. **标签表还没被团队批准**：`labels.v2.json` 仍是 `status: proposed_for_team_review`，本策略按它当 canonical 用。团队批准时应同步 bump `label_version` 与 `policy_version`，否则 `validate()` 会按新版本号直接失败（这是有意的，避免旧策略悄悄套新表）。
+6. **回放只证明策略层行为**：`fixtures/labels-v2-replay.json` 的分值是人写的；它不能替代真实模型输出，也不能当作准确率证据。

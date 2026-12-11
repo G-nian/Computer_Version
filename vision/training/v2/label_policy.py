@@ -95,7 +95,9 @@ def _score(value):
 def apply(labels, policy=None, meta=None, sink=None):
     """把一条或多条模型标签映射成带 family 的弱线索。
 
-    ``sink`` 只用于防御：任何指向用户事实库的写入都必须在这里失败。
+    同一 ``label_id`` 出现多次时只保留最高分（重复项进 ``dropped``）；超过
+    ``max_labels`` 时优先保留已知类，其次按分数。``sink`` 只用于防御：指向
+    用户事实库的写入必须在这里失败。
     """
     policy = policy or load_policy()
     meta = meta or load_labels()
@@ -104,7 +106,7 @@ def apply(labels, policy=None, meta=None, sink=None):
         raise ValueError(f'labels/confidence must not be written to a user fact sink: {sink}')
     emission, unknown = policy['emission'], policy['unknown']
     weight = float(unknown['weight'])
-    rows, dropped = [], []
+    rows, dropped, seen = [], [], {}
     for item in labels or []:
         label_id = item.get('label_id')
         score = _score(item.get('score'))
@@ -120,13 +122,25 @@ def apply(labels, policy=None, meta=None, sink=None):
         if effective < emission['min_score']:
             dropped.append(dict(label_id=label_id, reason='below_min_score', score=round(score, 4)))
             continue
-        rows.append(dict(label_id=label_id, family=family, score=round(effective, 4),
-                         known=known, weight=1.0 if known else weight))
-    rows.sort(key=lambda row: (-row['score'], row['label_id']))
+        if label_id in seen:
+            previous = seen[label_id]
+            if round(effective, 4) <= previous['score']:
+                dropped.append(dict(label_id=label_id, reason='duplicate_label_id', score=round(effective, 4)))
+                continue
+            dropped.append(dict(label_id=label_id, reason='duplicate_label_id', score=previous['score']))
+            rows.remove(previous)
+        row = dict(label_id=label_id, family=family, score=round(effective, 4),
+                   known=known, weight=1.0 if known else weight)
+        seen[label_id] = row
+        rows.append(row)
     if len(rows) > emission['max_labels']:
-        for row in rows[emission['max_labels']:]:
+        # 截断优先保已知类：未知类再高分也不能把已知类挤掉。
+        ranked = sorted(rows, key=lambda row: (0 if row['known'] else 1, -row['score'], row['label_id']))
+        keep = {id(row) for row in ranked[:emission['max_labels']]}
+        for row in ranked[emission['max_labels']:]:
             dropped.append(dict(label_id=row['label_id'], reason='beyond_max_labels'))
-        rows = rows[:emission['max_labels']]
+        rows = [row for row in rows if id(row) in keep]
+    rows.sort(key=lambda row: (-row['score'], row['label_id']))
 
     families = {name: 0.0 for name in meta['families']}
     families[unknown['family']] = 0.0

@@ -17,6 +17,8 @@
     {"case_id": "known-frustration", "labels": [{"label_id": "frustration", "score": 0.53}], "expect": {"family": "tension", "status": "ok", "min_labels": 1}},
     {"case_id": "unknown-only", "labels": [{"label_id": "excitement", "score": 0.78}], "expect": {"family": "unknown", "status": "uncertain", "min_labels": 1, "unknown_kept": true}},
     {"case_id": "unknown-mixed", "labels": [{"label_id": "happiness", "score": 0.55}, {"label_id": "excitement", "score": 0.61}], "expect": {"family": "positive", "status": "ok", "min_labels": 2, "unknown_kept": true}},
+    {"case_id": "known-kept-uncertain", "labels": [{"label_id": "happiness", "score": 0.2}], "expect": {"family": "positive", "status": "uncertain", "min_labels": 1, "unknown_kept": false}},
+    {"case_id": "duplicate-label", "labels": [{"label_id": "anger", "score": 0.5}, {"label_id": "anger", "score": 0.9}], "expect": {"family": "tension", "status": "ok", "min_labels": 1, "unknown_kept": false}},
     {"case_id": "empty-input", "labels": [], "expect": {"status": "uncertain", "min_labels": 0, "unknown_kept": false}},
     {"case_id": "low-score-dropped", "labels": [{"label_id": "anger", "score": 0.02}], "expect": {"status": "uncertain", "min_labels": 0, "unknown_kept": false}},
     {"case_id": "too-many-labels", "labels": [{"label_id": "anger", "score": 0.9}, {"label_id": "sadness", "score": 0.8}, {"label_id": "fear", "score": 0.7}, {"label_id": "neutral", "score": 0.6}, {"label_id": "happiness", "score": 0.5}], "expect": {"family": "tension", "status": "ok", "min_labels": 3, "unknown_kept": false}}

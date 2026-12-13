@@ -85,13 +85,15 @@ test("createEmotionFromConfig：emotion=false 时不建 tracker", () => {
   assert.equal(createEmotionFromConfig({ emotion: false }), null);
 });
 
-test("resolveUseWorker：注入函数型分类器时自动走主线程（否则会被 Worker 静默忽略）", () => {
-  assert.equal(resolveUseWorker({}), true, "默认仍是 Worker");
+test("resolveUseWorker：函数与对象型分类器都必须切主线程（否则会被 Worker 静默忽略）", () => {
+  assert.equal(resolveUseWorker({}), true, "没有分类器时默认仍是 Worker");
   assert.equal(resolveUseWorker({ useWorker: true }), true);
-  assert.equal(resolveUseWorker({ emotionClassifier: { predict: () => [] } }), true,
-    "对象型分类器不是函数，保持 Worker");
+  // createOnnxClassifier / createClassifier 返回的是 { predict, modelVersion } 对象
+  assert.equal(resolveUseWorker({ emotionClassifier: { predict: () => [] } }), false,
+    "带 predict 的对象同样是分类器，不能留在 Worker");
   assert.equal(resolveUseWorker({ emotionClassifier: () => [] }), false,
     "函数无法传给 Worker，必须切主线程");
+  assert.equal(resolveUseWorker({ emotionClassifier: { predict: () => [] }, useWorker: false }), false);
   assert.equal(resolveUseWorker({ emotionClassifier: () => [], useWorker: false }), false);
 });
 
@@ -140,4 +142,45 @@ test("resolveMode 返回结构化结果（模式 + 通知）", () => {
   const normal = resolveMode({}, {});
   assert.equal(normal.useWorker, true);
   assert.equal(normal.notice, null);
+});
+
+test("对象型分类器 + 省略 useWorker → 切主线程并通知（不能在 Worker 里静默丢）", () => {
+  const notices = [];
+  const classifier = { modelVersion: "fer8-v2", predict: () => [{ label_id: "happiness", score: 0.9 }] };
+  const config = resolveConfig({ emotionClassifier: classifier, onNotice: (text) => notices.push(text) });
+  assert.equal(config.useWorker, false);
+  assert.equal(notices.length, 1, "必须有一次 onNotice");
+  assert.match(notices[0], /主线程/);
+});
+
+test("对象型分类器 + 显式 useWorker: true → 直接抛错", () => {
+  assert.throws(
+    () => resolveConfig({
+      useWorker: true,
+      emotionClassifier: { modelVersion: "fer8-v2", predict: () => [] },
+    }),
+    /无法传给 Worker|useWorker/,
+  );
+});
+
+test("裸函数分类器：被包装为统一接口，首帧 update 不再抛 active.predict", () => {
+  const tracker = createEmotionFromConfig({
+    emotion: true,
+    emotionIntervalMs: 0,
+    emotionStateIntervalMs: 0,
+    emotionMinScore: 0.1,
+    emotionClassifier: () => [{ label_id: "happiness", score: 0.9 }],
+  });
+  const blend = [{ categories: [["mouthSmileLeft", 0.9], ["mouthSmileRight", 0.9]].map(([categoryName, score]) => ({ categoryName, score })) }];
+  const state = tracker.update(blend, 0, "good");
+  assert.ok(state, "首帧应返回状态");
+  assert.equal(state.model_version, "custom-fn", "裸函数的来源必须如实标注");
+  assert.ok(state.labels.length > 0, "应使用函数返回的标签");
+});
+
+test("非法分类器（数字/字符串）在入口直接报错", () => {
+  assert.throws(
+    () => createEmotionFromConfig({ emotion: true, emotionClassifier: 42 }),
+    /emotionClassifier 必须是/,
+  );
 });

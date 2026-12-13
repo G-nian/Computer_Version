@@ -327,10 +327,12 @@ if (!report.ok) throw new Error(report.problems.join(；));
 // 2) 用调用方注入的 ort / session 造分类器
 const classifier = createOnnxClassifier({ manifest, labels, ort, session });
 
-// 3) 注入。真实模型依赖 ESM 运行时，只能跑主线程；
-//    注入了函数型 classifier 时 useWorker 会自动切成 false。
+// 3) 注入。真实模型依赖 ESM 运行时，只能跑主线程：
+//    显式写 useWorker: false（省略时也会自动切主线程并触发 onNotice，
+//    显式写 true 会直接抛错——不允许"注入后被 Worker 静默忽略"）。
 //    推理失败会走 onClassifierError（不传则回退 onError），不会静默。
 await startVision(video, onObservation, {
+  useWorker: false,
   emotionClassifier: classifier,
   onClassifierError: (error) => console.error("表情推理失败", error),
 });
@@ -340,7 +342,7 @@ await startVision(video, onObservation, {
 
 | 约束 | 原因 |
 | --- | --- |
-| 真实模型只能主线程 | worker 是 classic 脚本，不能动态 import ONNX 运行时；注入函数型 `emotionClassifier` 时 `startVision` 会**自动**切主线程 |
+| 真实模型只能主线程 | worker 是 classic 脚本，不能动态 import ONNX 运行时；**请显式写 `useWorker: false`**。省略时会自动切主线程并 `onNotice`，显式写 `true` 会抛错 |
 | 推理错误必须可见 | 异步分类器 reject 时走 `onClassifierError`（未传则回退 `onError`），由 `createEmotionFromConfig` 统一接线 |
 | 预处理必须与 ision/training/common.py 一致 | 224×224 / bilinear / RGB / ÷255 / ImageNet mean-std；ision/tests/test_preprocess_parity.py 会跨语言比对，任一边改了都会 fail |
 | `label_version` | 视觉契约第 2 版可在 `model_result` 中携带，兼容旧服务端时由组帧器裁掉 |

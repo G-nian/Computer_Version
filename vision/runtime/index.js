@@ -100,22 +100,34 @@ export const DEFAULT_OPTIONS = {
  *
  * @returns {{ useWorker: boolean, notice: string|null }}
  */
+/**
+ * 判断一个值是否"像分类器"：
+ *   - 裸函数：() => labels（兼容旧用法）
+ *   - 对象：{ modelVersion, predict }（createOnnxClassifier / createClassifier 的产物）
+ * 之前只判 typeof === "function"，导致 createOnnxClassifier 返回的对象被当成"没有分类器"，
+ * 于是留在 Worker 里、分类器被静默忽略（Worker 无法接收函数/对象）。
+ */
+export function isClassifierLike(value) {
+  if (typeof value === "function") return true;
+  return Boolean(value) && typeof value === "object" && typeof value.predict === "function";
+}
+
 export function resolveMode(config = {}, options = config) {
   const wantsWorker = config.useWorker !== false;
-  const hasClassifier = typeof config.emotionClassifier === "function";
+  const hasClassifier = isClassifierLike(config.emotionClassifier);
   if (!hasClassifier || !wantsWorker) {
     return { useWorker: wantsWorker, notice: null };
   }
   const explicitWorker = Object.prototype.hasOwnProperty.call(options, "useWorker");
   if (explicitWorker) {
     throw new Error(
-      "startVision: emotionClassifier 是函数，无法传给 Worker，不能同时设置 useWorker: true。" +
-      "请删除 useWorker（自动走主线程）或显式写成 useWorker: false。"
+      "startVision: 注入了 emotionClassifier（函数或带 predict 的对象），它无法传给 Worker，" +
+      "不能同时设置 useWorker: true。请删除 useWorker（自动走主线程）或显式写成 useWorker: false。"
     );
   }
   return {
     useWorker: false,
-    notice: "已注入函数型 emotionClassifier，自动从 Worker 切换到主线程（函数无法跨线程传递）。",
+    notice: "已注入 emotionClassifier，自动从 Worker 切换到主线程（分类器无法跨线程传递）。",
   };
 }
 
@@ -129,13 +141,33 @@ export function resolveUseWorker(config = {}, options = config) {
  * （onClassifierError 优先，否则回退 onError）。
  * 单独导出以便在 Node 里测"配置 → tracker"的接线，不必真的起 MediaPipe。
  */
+/** 裸函数包装成 tracker 认识的分类器接口；modelVersion 如实标为 custom-fn */
+export function normalizeClassifier(classifier) {
+  if (classifier === null || classifier === undefined) return null;
+  if (typeof classifier === "function") {
+    return {
+      modelVersion: "custom-fn",
+      labelVersion: null,
+      labelIds: null,
+      predict: classifier,
+    };
+  }
+  if (typeof classifier === "object" && typeof classifier.predict === "function") {
+    return classifier;
+  }
+  throw new Error(
+    "emotionClassifier 必须是 { modelVersion, predict } 对象，或 () => labels 函数；" +
+    `实际收到 ${classifier === null ? "null" : typeof classifier}`
+  );
+}
+
 export function createEmotionFromConfig(config = {}) {
   if (!config.emotion) return null;
   return createEmotionTracker({
     intervalMs: config.emotionIntervalMs,
     stateIntervalMs: config.emotionStateIntervalMs,
     minScore: config.emotionMinScore,
-    classifier: config.emotionClassifier,
+    classifier: normalizeClassifier(config.emotionClassifier),
     onClassifierError: config.onClassifierError ?? config.onError ?? null,
   });
 }

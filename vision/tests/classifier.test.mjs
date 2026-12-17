@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {aggregate,createTemporalClassifier} from "./classifier.mjs";
+import {aggregate,createTemporalClassifier} from "../runtime/emotion/classifier.mjs";
 test("30 帧中悲伤持续 10 帧",()=>{
  const frames=Array.from({length:30},(_,i)=>({t_ms:i*333,labels:[{label_id:i<10?"sadness":"neutral",score:.8}]}));
  const [,w]=aggregate(frames);

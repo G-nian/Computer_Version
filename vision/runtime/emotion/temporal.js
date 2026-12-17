@@ -28,12 +28,18 @@ export function createTemporalEvidence(baseline) {
   }
   calibrate(baseline);
 
-  function update(map, t, speaking = false) {
+  function update(map, t, speaking = false, lk = null) {
     const last = history.at(-1);
     const discontinuity = !!last && (t <= last.t || t - last.t > 450);
     if (discontinuity) reset();
     while (history.length && t - history[0].t > 20000) history.shift();
     const pairs = actionPairs(map);
+    // Optional synchronized displacement / outer eye distance, positive upward.
+    if (lk && lk.t_ms === t && [lk.mouth, lk.cheek].every(Number.isFinite)) {
+      const w = lk.mode === "fusion" ? 0.35 : lk.mode === "flow" ? 1 : 0;
+      pairs.happiness = [lk.mouth, lk.cheek].map((x, i) =>
+        (1 - w) * pairs.happiness[i] + w * Math.max(0, Math.min(1, 5 * x)));
+    }
     const evidence = {};
     const completed = [];
     // 未校准时取历史低分位，排除最近 200ms。事件期间冻结参考值。

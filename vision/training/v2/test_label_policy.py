@@ -139,3 +139,7 @@ class LabelPolicyTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+def test_threshold_pairs():
+    for key, value, expected in json.loads((Path(__file__).parent/'fixtures/boundary.json').read_text()):
+        assert [x['score'] for x in apply([dict(label_id=key,score=value)])['labels']] == expected

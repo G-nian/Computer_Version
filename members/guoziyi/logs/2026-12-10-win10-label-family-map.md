@@ -23,7 +23,7 @@
 
 ```powershell
 git clone --depth 1 --single-branch -b main https://github.com/XiaoBaner/Computer_Version.git main-clean
-# main-clean 位于 9a3c211，再叠加本 PR 的 9 个文件（等价于应用 PR diff）
+# main-clean 位于 4f0833c，再叠加本 PR 的 9 个文件（等价于应用 PR diff）
 
 # venv A：只装根 requirements.txt（无 numpy / 无 torch），对应 CI contract job 口径
 python -m venv .venv-a
@@ -68,7 +68,7 @@ python -m vision.training.v2.label_policy validate
 ## 5. 测试与契约
 
 ```powershell
-# 干净 clone（main 9a3c211 + 本 PR）上，两个隔离 venv 各跑一次全量
+# 干净 clone（main 4f0833c + 本 PR）上，两个隔离 venv 各跑一次全量
 .venv-a\Scripts\python -m pytest -q     # 无 numpy
 .venv-b\Scripts\python -m pytest -q     # 仅 numpy
 
@@ -107,3 +107,5 @@ node --test vision/training/v2/label_policy.test.mjs
 - [x] 至少一条真实操作通过（第 4 节 5 条）
 - [x] 日志已脱敏并提交
 - [x] 没有提交密钥、个人音视频、数据集、模型权重、`instance/`、`.venv/`
+
+2026-12-17 复核（Codex 协助）依照评审更正历史全量计数对应的基线。5a1015c 上修复阈值后，Python 16 项、Node 10 项、19 例回放通过。已知与未知共享 12 个边界输入。未重跑全仓、未接入线上。

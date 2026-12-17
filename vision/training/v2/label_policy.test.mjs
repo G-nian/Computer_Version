@@ -77,3 +77,8 @@ test('回放样例与 Python 侧结论一致', () => {
     if ('unknown_kept' in expect) assert.equal(result.labels.some((row) => !row.known), expect.unknown_kept, item.case_id);
   }
 });
+
+test("12 threshold pairs",()=>{
+ for(const [label_id,score,expected] of JSON.parse(readFileSync(new URL("./fixtures/boundary.json",import.meta.url))))
+   assert.deepEqual(applyLabelPolicy([{label_id,score}],{policy,meta}).labels.map(x=>x.score),expected);
+});

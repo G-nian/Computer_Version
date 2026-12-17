@@ -44,8 +44,9 @@ export function applyLabelPolicy(labels, { policy, meta, sink = null }) {
     if (typeof score !== 'number' || Number.isNaN(score)) { dropped.push({ label_id: labelId, reason: 'invalid_score' }); continue; }
     const clamped = Math.min(1, Math.max(0, score));
     const known = Object.prototype.hasOwnProperty.call(meta.table, labelId);
-    const effective = Number((known ? clamped : clamped * weight).toFixed(4));
-    if (effective < emission.min_score) { dropped.push({ label_id: labelId, reason: 'below_min_score', score: clamped }); continue; }
+    const raw = known ? clamped : clamped * weight;
+    if (raw < emission.min_score) { dropped.push({ label_id: labelId, reason: 'below_min_score', score: Number(clamped.toFixed(4)) }); continue; }
+    const effective = Number(raw.toFixed(4));
     if (seen.has(labelId)) {
       const previous = seen.get(labelId);
       if (effective <= previous.score) { dropped.push({ label_id: labelId, reason: 'duplicate_label_id', score: effective }); continue; }

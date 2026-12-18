@@ -64,6 +64,7 @@ function toBlendshapes(frame) {
 export function computeMetrics(frames, options = {}) {
   const calibrateMs = options.calibrateMs ?? 1500;
   const tracker = createEmotionTracker({
+    temporal: options.emotionTemporal === true,
     intervalMs: options.intervalMs ?? 250,
     stateIntervalMs: options.stateIntervalMs ?? 83,
     onlyOnChange: options.onlyOnChange ?? false,
@@ -91,7 +92,10 @@ export function computeMetrics(frames, options = {}) {
     lastT = frame.t_ms;
 
     const blendshapes = toBlendshapes(frame);
-    if (!blendshapes) continue;
+    if (!blendshapes) {
+      if (options.emotionTemporal === true) tracker.reset();
+      continue;
+    }
     const quality = frame.quality ?? "good";
 
     // 只有 blendshape 的帧：合成一张正脸，让行为事件（嘴部/转头）与质量评估都能工作
@@ -141,6 +145,7 @@ export function computeMetrics(frames, options = {}) {
     }
 
     const state = tracker.update(blendshapes, frame.t_ms, quality, {
+      speaking: frame.speaking === true,
       gaze: frame.gaze ?? null,
       head: frame.head ?? null,
     });

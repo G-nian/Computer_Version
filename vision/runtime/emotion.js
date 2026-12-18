@@ -7,7 +7,7 @@
  *   emotion/events.js    动作事件的生命周期（start / peak / end）
  *   本文件               薄壳：节流 + EMA + 组装，保持 createEmotionTracker 接口不变
  *
- * 标签默认来自时序规则版（temporal:false 可回退）：训练侧目前只有 fixture，不能拿假权重冒充模型。
+ * 默认使用单帧规则，temporal:true 显式开启时序：训练侧目前只有 fixture，不能拿假权重冒充模型。
  * 郭子毅交付真权重后，通过 classifier 注入替换（见 emotion-model.js），本文件不用改。
  *
  * 本文件必须只依赖 signals.js 与 emotion/ 下的纯逻辑——它会被拼进 classic worker。
@@ -21,7 +21,7 @@ import { AFFECT_SOURCE, checkConsistency, estimateAffect } from "./emotion/affec
 import { createEventDetector } from "./emotion/events.js";
 import { createGestureDetector } from "./emotion/gestures.js";
 
-export const EMOTION_MODEL_VERSION = "blendshape-temporal-v2";
+export const EMOTION_MODEL_VERSION = "blendshape-au-v1";
 export const EMOTION_LABEL_IDS = [
   "neutral", "happiness", "surprise", "sadness",
   "anger", "disgust", "fear", "contempt",
@@ -112,7 +112,7 @@ export function createEmotionTracker({
   smooth = 0.35,
   minScore = 0.4,
   classifier = null,
-  temporal = true,
+  temporal = false,
   baseline = null,
   affect = true,
   events = true,
@@ -126,9 +126,9 @@ export function createEmotionTracker({
   /** 异步标签回来得太晚（超过这个毫秒数）就不再用，避免贴旧标签 */
   lateMaxAgeMs = 400,
 } = {}) {
-  const dynamics = !classifier && temporal ? createTemporalEvidence(baseline) : null;
+  const dynamics = !classifier && temporal === true ? createTemporalEvidence(baseline) : null;
   const active = classifier ?? {
-    modelVersion: dynamics ? EMOTION_MODEL_VERSION : "blendshape-au-v1",
+    modelVersion: dynamics ? "blendshape-temporal-v2" : EMOTION_MODEL_VERSION,
     labelVersion: "blendshape-au",
     labelIds: EMOTION_LABEL_IDS,
     predict: ({ blendshapes, temporalEvidence }) => scoreEmotions(blendshapes, temporalEvidence),

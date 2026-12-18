@@ -7,6 +7,7 @@
  *   node vision/tools/build_worker.mjs
  *   → vision/runtime/worker.classic.js（生成物，随仓库提交，队友不需要装 node 才能跑）
  */
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,7 +17,7 @@ const runtime = join(here, "..", "runtime");
 
 /** 去掉 ESM 的 export 关键字与相对 import，其余原样保留。 */
 function toClassic(file) {
-  return readFileSync(join(runtime, file), "utf8")
+  return readFileSync(join(runtime, file), "utf8").replace(/\r\n?/g, "\n")
     .replace(/^import\s[^;]*;\s*$/gm, "")
     .replace(/^export\s+(?=(async\s+)?function|const|let|class)/gm, "")
     .replace(/^export\s*\{[^}]*\};?\s*$/gm, "")
@@ -52,7 +53,9 @@ const parts = [
   "",
 ];
 
-const out = parts.join("\n");
+const source = parts.join("\n");
+const version = createHash("sha256").update(source).digest("hex").slice(0,16);
+const out = `const WORKER_VERSION = "${version}";\n${source}`;
 const target = join(runtime, "worker.classic.js");
 const checkOnly = process.argv.includes("--check");
 
@@ -60,7 +63,7 @@ if (checkOnly) {
   // 生成物必须与源文件一致：worker.classic.js 是 emotion.js 等的拼装结果，
   // 源头改了却忘记重跑本脚本，Worker 里就会跑旧逻辑（曾真实发生过）。
   const current = existsSync(target) ? readFileSync(target, "utf8") : "";
-  if (current !== out) {
+  if (current.replace(/\r\n?/g, "\n") !== out) {
     const currentLines = current ? current.split("\n").length : 0;
     console.error(
       `✗ ${target} 已过期：源文件拼装后应为 ${out.split("\n").length} 行，实际 ${currentLines} 行。\n` +

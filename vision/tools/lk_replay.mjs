@@ -4,7 +4,7 @@ const {names,clips}=JSON.parse(fs.readFileSync(0,"utf8"));
 const results={};
 for(const [id,frames] of Object.entries(clips)){
   results[id]=[0,1,2,3].map(branch=>{
-    const tracker=createEmotionTracker({intervalMs:0,stateIntervalMs:0,smooth:0});
+    const tracker=createEmotionTracker({temporal:true,intervalMs:0,stateIntervalMs:0,smooth:0});
     let peak=0, count=0, lag=null, last=null;
     for(const [t,s,raw,comp] of frames){
       const x=branch===1?raw:comp;

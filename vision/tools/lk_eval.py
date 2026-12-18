@@ -130,7 +130,7 @@ print('sha256',hashlib.sha256((m/'model.onnx').read_bytes()).hexdigest())
 
 policy_export(P[1])
 ab=[P[0],head(1,20),head(1,26),P[1],P[2]]
-legacy=json.loads(subprocess.check_output(['node',str(Path(__file__).with_name('pr43_replay.mjs'))],input=json.dumps(dict(names=names,clips=clips)).encode()))
+legacy=json.loads(subprocess.check_output(['node',str(Path(__file__).with_name('pr43_replay.mjs')),'--windows'],input=json.dumps(dict(names=names,clips=clips)).encode()))
 with open('evidence/ablation.csv','w',newline='',encoding='utf-8-sig') as f:
     w=csv.writer(f)
     w.writerow(['clip','actor','split','FaceVote','E0','E1','E2','E3','E4','rule','temporal','coverage'])

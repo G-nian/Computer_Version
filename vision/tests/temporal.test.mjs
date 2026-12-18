@@ -6,7 +6,7 @@ const face = (smile, cheek = 0) => [{ categories: ["Left","Right"].flatMap(side 
   { categoryName: "mouthSmile"+side, score: smile },
   { categoryName: "cheekSquint"+side, score: cheek },
 ]) }];
-const make = opts => createEmotionTracker({intervalMs:0,smooth:0,baseline:{values:{}},...opts});
+const make = opts => createEmotionTracker({temporal:true,intervalMs:0,smooth:0,baseline:{values:{}},...opts});
 const top = r => r.labels[0]?.label_id;
 
 test("轻微协同微笑有起始、峰值、消退和唯一结束记录，恢复静息",()=>{
@@ -48,7 +48,7 @@ test("低质量、间隔过长、丢脸和重置都中断证据",()=>{
   }
 });
 test("默认节流下跨帧保留已结束事件，静息基线自动估计",()=>{
-  const v=createEmotionTracker();
+  const v=createEmotionTracker({temporal:true});
   for(let t=0;t<1000;t+=50)v.update(face(0),t);
   let r;
   for(let t=1000;t<=1500;t+=50)r=v.update(face(.27,.13),t);
@@ -67,8 +67,8 @@ test("经典 Worker 与主线程的时序结果逐帧一致",async()=>{
   const {runInNewContext}=await import("node:vm");
   const ctx={self:{}};
   runInNewContext(readFileSync(new URL("../runtime/worker.classic.js",import.meta.url),"utf8"),ctx);
-  const worker=ctx.createEmotionTracker({stateIntervalMs:83});
-  const main=createEmotionTracker({stateIntervalMs:83});
+  const worker=ctx.createEmotionTracker({temporal:true,stateIntervalMs:83});
+  const main=createEmotionTracker({temporal:true,stateIntervalMs:83});
   for(let t=0;t<=2000;t+=84){
     const f=t>=500 && t<1400?face(.28,.13):face(0);
     const a=worker.update(f,t), b=main.update(f,t);

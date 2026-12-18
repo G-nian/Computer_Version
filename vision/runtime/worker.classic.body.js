@@ -85,7 +85,7 @@ async function visionInit(config) {
   visionEmotion = config.emotion === false ? null : createEmotionTracker({
     intervalMs: config.emotionIntervalMs,
     stateIntervalMs: config.emotionStateIntervalMs || config.emotionIntervalMs,
-    temporal: config.emotionTemporal,
+    temporal: config.emotionTemporal === true,
     minScore: config.emotionMinScore,
     // 异步分类器（若主线程把错误转发进来）不能静默：回传主线程由页面展示
     onClassifierError: function (error) {
@@ -179,7 +179,7 @@ self.onmessage = async function (event) {
         plan: plan,
       };
       visionPipeline.feed(frame);
-      if (visionEmotion && !frame.blendshapes && visionConfig.emotionTemporal !== false) visionEmotion.reset();
+      if (visionEmotion && !frame.blendshapes && visionConfig.emotionTemporal === true) visionEmotion.reset();
       if (visionEmotion && frame.blendshapes) {
         var snapshot = visionPipeline.debug();
         var head = null;

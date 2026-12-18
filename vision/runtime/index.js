@@ -319,7 +319,7 @@ async function startOnMainThread(videoElement, onObservation, config, clock) {
       };
       if (config.onFrame) config.onFrame(frame, result);
       pipeline.feed(frame);
-      if (emotion && !frame.blendshapes && config.emotionTemporal && !config.emotionClassifier) emotion.reset();
+      if (emotion && !frame.blendshapes && config.emotionTemporal === true && !config.emotionClassifier) emotion.reset();
       if (emotion && frame.blendshapes) {
         // 质量门槛用同一帧的判据：低光/人脸太小/偏头时不发表情标签。
         const snapshot = pipeline.debug();
@@ -478,7 +478,7 @@ async function startWithWorker(videoElement, onObservation, config, clock) {
       emotion: config.emotion,
       emotionIntervalMs: config.emotionIntervalMs,
       emotionStateIntervalMs: config.emotionStateIntervalMs,
-      emotionTemporal: config.emotionTemporal,
+      emotionTemporal: config.emotionTemporal === true,
       emotionMinScore: config.emotionMinScore,
       // 只有页面要用调试面板时才让 Worker 每帧回传判据，避免无谓的消息量
       debug: Boolean(config.onDebug),

@@ -10,7 +10,7 @@ test("LK fusion falls back for missing, late and low coverage clips",()=>{
 });
 test("synchronized flow reaches tracker and stale flow is ignored",()=>{
  const face=[{categories:[{categoryName:"mouthSmileLeft",score:0}]}];
- const v=createEmotionTracker({intervalMs:0,baseline:{values:{}}});
+ const v=createEmotionTracker({temporal:true,intervalMs:0,baseline:{values:{}}});
  const lk={t_ms:1,mode:"flow",mouth:.04,cheek:.03};
  assert.equal(v.update(face,1,"good",{lk}).temporal.happiness.phase,"onset");
  assert.equal(v.update(face,100,"good",{lk}).temporal.happiness,undefined);

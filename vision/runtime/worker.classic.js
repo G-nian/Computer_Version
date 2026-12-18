@@ -1,3 +1,4 @@
+const WORKER_VERSION = "e73815df2c5f8541";
 /** 生成文件：不要直接编辑。源文件是 signals.js + calibrate.js + emotion/*.js + emotion.js + pipeline.js + worker.classic.body.js */
 /* eslint-disable */
 /**
@@ -1347,7 +1348,7 @@ function createTemporalEvidence(baseline) {
       }
       if (a < 0.04) {
         if (s.confirmed) completed.push({ label_id: id, start_ms: s.start, peak_ms: s.peakAt,
-          peak: s.peak, end_ms: t, duration_ms: t - s.start, area: s.area });
+          peak: s.peak, end_ms: t, duration_ms: t - s.start, area: s.area, overlap_ms: s.overlap });
         states.delete(id);
         continue;
       }
@@ -1355,6 +1356,7 @@ function createTemporalEvidence(baseline) {
       const points = s.points;
       if (b >= 0.025 && s.secondaryAt == null) s.secondaryAt = t;
       const previous = points.at(-1);
+      s.overlap = (s.overlap ?? 0) + (previous?.joint && b >= 0.025 && a >= 0.08 ? t - previous.t : 0);
       s.area = previous ? s.area + (previous.a + a) * (t - previous.t) / 2000 : 0;
       points.push({ t, a, joint: b >= 0.025 && a >= 0.08 });
       while (t - points[0].t > 2000) points.shift();
@@ -1365,8 +1367,8 @@ function createTemporalEvidence(baseline) {
         area += (p.a + q.a) * dt / 2000;
         if (p.joint && q.joint) overlap += dt;
       }
-      const recent = points.find(p => t - p.t <= 500);
-      const velocity = t === recent.t ? 0 : 1000 * (a - recent.a) / (t - recent.t);
+      const recent = previous;
+      const velocity = !recent || t <= recent.t ? 0 : 1000 * (a - recent.a) / (t - recent.t);
       if (points.length >= 3 && overlap >= 120 && area >= 0.025 && a >= 0.10 && b >= 0.025) {
         s.confirmed = true;
         s.lastJoint = t;
@@ -1675,7 +1677,7 @@ function round3(value) {
  *   emotion/events.js    动作事件的生命周期（start / peak / end）
  *   本文件               薄壳：节流 + EMA + 组装，保持 createEmotionTracker 接口不变
  *
- * 标签默认来自时序规则版（temporal:false 可回退）：训练侧目前只有 fixture，不能拿假权重冒充模型。
+ * 默认使用单帧规则，temporal:true 显式开启时序：训练侧目前只有 fixture，不能拿假权重冒充模型。
  * 郭子毅交付真权重后，通过 classifier 注入替换（见 emotion-model.js），本文件不用改。
  *
  * 本文件必须只依赖 signals.js 与 emotion/ 下的纯逻辑——它会被拼进 classic worker。
@@ -1688,7 +1690,7 @@ function round3(value) {
 
 
 
-const EMOTION_MODEL_VERSION = "blendshape-temporal-v2";
+const EMOTION_MODEL_VERSION = "blendshape-au-v1";
 const EMOTION_LABEL_IDS = [
   "neutral", "happiness", "surprise", "sadness",
   "anger", "disgust", "fear", "contempt",
@@ -1779,7 +1781,7 @@ function createEmotionTracker({
   smooth = 0.35,
   minScore = 0.4,
   classifier = null,
-  temporal = true,
+  temporal = false,
   baseline = null,
   affect = true,
   events = true,
@@ -1793,9 +1795,9 @@ function createEmotionTracker({
   /** 异步标签回来得太晚（超过这个毫秒数）就不再用，避免贴旧标签 */
   lateMaxAgeMs = 400,
 } = {}) {
-  const dynamics = !classifier && temporal ? createTemporalEvidence(baseline) : null;
+  const dynamics = !classifier && temporal === true ? createTemporalEvidence(baseline) : null;
   const active = classifier ?? {
-    modelVersion: dynamics ? EMOTION_MODEL_VERSION : "blendshape-au-v1",
+    modelVersion: dynamics ? "blendshape-temporal-v2" : EMOTION_MODEL_VERSION,
     labelVersion: "blendshape-au",
     labelIds: EMOTION_LABEL_IDS,
     predict: ({ blendshapes, temporalEvidence }) => scoreEmotions(blendshapes, temporalEvidence),
@@ -2411,7 +2413,7 @@ async function visionInit(config) {
   visionEmotion = config.emotion === false ? null : createEmotionTracker({
     intervalMs: config.emotionIntervalMs,
     stateIntervalMs: config.emotionStateIntervalMs || config.emotionIntervalMs,
-    temporal: config.emotionTemporal,
+    temporal: config.emotionTemporal === true,
     minScore: config.emotionMinScore,
     // 异步分类器（若主线程把错误转发进来）不能静默：回传主线程由页面展示
     onClassifierError: function (error) {
@@ -2505,7 +2507,7 @@ self.onmessage = async function (event) {
         plan: plan,
       };
       visionPipeline.feed(frame);
-      if (visionEmotion && !frame.blendshapes && visionConfig.emotionTemporal !== false) visionEmotion.reset();
+      if (visionEmotion && !frame.blendshapes && visionConfig.emotionTemporal === true) visionEmotion.reset();
       if (visionEmotion && frame.blendshapes) {
         var snapshot = visionPipeline.debug();
         var head = null;

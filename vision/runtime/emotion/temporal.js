@@ -63,7 +63,7 @@ export function createTemporalEvidence(baseline) {
       }
       if (a < 0.04) {
         if (s.confirmed) completed.push({ label_id: id, start_ms: s.start, peak_ms: s.peakAt,
-          peak: s.peak, end_ms: t, duration_ms: t - s.start, area: s.area });
+          peak: s.peak, end_ms: t, duration_ms: t - s.start, area: s.area, overlap_ms: s.overlap });
         states.delete(id);
         continue;
       }
@@ -71,6 +71,7 @@ export function createTemporalEvidence(baseline) {
       const points = s.points;
       if (b >= 0.025 && s.secondaryAt == null) s.secondaryAt = t;
       const previous = points.at(-1);
+      s.overlap = (s.overlap ?? 0) + (previous?.joint && b >= 0.025 && a >= 0.08 ? t - previous.t : 0);
       s.area = previous ? s.area + (previous.a + a) * (t - previous.t) / 2000 : 0;
       points.push({ t, a, joint: b >= 0.025 && a >= 0.08 });
       while (t - points[0].t > 2000) points.shift();
@@ -81,8 +82,8 @@ export function createTemporalEvidence(baseline) {
         area += (p.a + q.a) * dt / 2000;
         if (p.joint && q.joint) overlap += dt;
       }
-      const recent = points.find(p => t - p.t <= 500);
-      const velocity = t === recent.t ? 0 : 1000 * (a - recent.a) / (t - recent.t);
+      const recent = previous;
+      const velocity = !recent || t <= recent.t ? 0 : 1000 * (a - recent.a) / (t - recent.t);
       if (points.length >= 3 && overlap >= 120 && area >= 0.025 && a >= 0.10 && b >= 0.025) {
         s.confirmed = true;
         s.lastJoint = t;
